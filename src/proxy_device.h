@@ -167,6 +167,8 @@ private:
     bool m_aniso = false, m_anisoKeyWasDown = false;
     DWORD m_anisoMax = 1;
     bool m_detailKeyWasDown = false;  // DetailNormalsToggleKey
+    bool m_shadingKeyWasDown = false;  // TerrainShadingToggleKey
+    int m_terrainShading = 0;          // [lighting] TerrainShading now (0 baked, 1 normals, 2 mesh, 3 fine)
     uint32_t m_frameBlobsSkipped = 0, m_framePaintedSkipped = 0;
     struct DeferredDraw
     {

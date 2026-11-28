@@ -867,7 +867,9 @@ bool Shadows::DrawReceiver(const ShaderInfo& vs, const ShaderInfo* ps, const std
         StampFor(sheet);
         if (sheet)
             sheet->Release();
-        const bool sheetShader = m_sheet[3] > 0 || m_mix[3] > 0 || m_stamp[3] > 0;
+        // ...also for TerrainShading mesh: each triangle's slope needs the screen derivatives Shader Model 3 has
+        const bool sheetShader = m_sheet[3] > 0 || m_mix[3] > 0 || m_stamp[3] > 0 ||
+                                 (terrainLight && (shading[1] > 0 || fineNormals));
         if (sheetShader && !m_terrainSheetTried)
         {
             m_terrainSheetTried = true;
@@ -1148,8 +1150,10 @@ HRESULT Shadows::DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9*
     IDirect3DVertexShader9* oldVs = nullptr;
     IDirect3DPixelShader9* oldPs = nullptr;
     IDirect3DBaseTexture9* oldTex = nullptr;
-    float oldVsc[16], oldPsc[4], oldLight[32], oldHillGrid[4], oldDetail[8], oldSheet[36];
-    IDirect3DBaseTexture9 *oldMixMap = nullptr, *oldStampPlots = nullptr, *oldStampAtlas = nullptr;
+    float oldVsc[16], oldPsc[4], oldLight[32], oldHillGrid[4], oldDetail[8], oldSheet[36], oldShading[4];
+    IDirect3DBaseTexture9 *oldMixMap = nullptr, *oldStampPlots = nullptr, *oldStampAtlas = nullptr, *oldFine = nullptr;
+    float oldFineGrid[4];
+    DWORD oldSamp8[8];
     DWORD oldSamp9[6], oldSamp10[6], oldSamp11[5], oldSamp11Address[3], oldBorder9 = 0, oldBorder10 = 0;
     IDirect3DBaseTexture9 *oldNormals = nullptr, *oldHills = nullptr, *oldDetailMap = nullptr;
     DWORD oldSamp5[8], oldSamp6[8], oldSamp7[9];
@@ -1165,6 +1169,7 @@ HRESULT Shadows::DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9*
         for (int k = 0; k < 8; ++k)
             m_dev->GetSamplerState(5, kShadowSamplerStates[k], &oldSamp5[k]);
         m_dev->GetPixelShaderConstantF(20, oldDetail, 2);
+        m_dev->GetPixelShaderConstantF(22, oldShading, 1);
         m_dev->GetTexture(7, &oldDetailMap);
         for (int k = 0; k < 9; ++k)
             m_dev->GetSamplerState(7, kDetailSamplerStates[k], &oldSamp7[k]);
@@ -1196,6 +1201,9 @@ HRESULT Shadows::DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9*
             light[28] = terrainGrid[0], light[29] = terrainGrid[1];
         light[31] = shadowed && hillShadows ? 1.0f : 0.0f;
         m_dev->SetPixelShaderConstantF(11, light, 8);  // c15.x = 0: lightmap as baked
+        // TerrainShading: only with our lighting (the lightmap is used as baked without it)
+        const float shade[4] = {terrainLight ? shading[0] : 0.0f, terrainLight ? shading[1] : 0.0f, shading[2], 0};
+        m_dev->SetPixelShaderConstantF(22, shade, 1);
         const float hill[4] = {hillGrid[0], hillGrid[1], hillGrid[2], 0};
         m_dev->SetPixelShaderConstantF(19, hill, 1);
         // Normal map: bilinear, wrapping like the map; no mips.
@@ -1251,6 +1259,19 @@ HRESULT Shadows::DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9*
             m_dev->SetPixelShaderConstantF(23, sheet, 2);
             m_dev->SetPixelShaderConstantF(25, m_mix, 3);
             m_dev->SetPixelShaderConstantF(28, m_stamp, 4);
+            // TerrainShading fine's normal map (s8: bilinear, wrapping, no mips) and its mapping (c32)
+            m_dev->GetTexture(8, &oldFine);
+            m_dev->GetPixelShaderConstantF(32, oldFineGrid, 1);
+            for (int k = 0; k < 8; ++k)
+                m_dev->GetSamplerState(8, kShadowSamplerStates[k], &oldSamp8[k]);
+            const bool fineOn = terrainLight && fineNormals;
+            m_dev->SetTexture(8, fineOn ? fineNormals : nullptr);
+            const DWORD fineSamp[8] = {D3DTADDRESS_WRAP, D3DTADDRESS_WRAP, D3DTADDRESS_WRAP, 0,
+                                       D3DTEXF_LINEAR,   D3DTEXF_LINEAR,   D3DTEXF_NONE,     FALSE};
+            for (int k = 0; k < 8; ++k)
+                m_dev->SetSamplerState(8, kShadowSamplerStates[k], fineSamp[k]);
+            const float fineGridOn[4] = {fineGrid[0], fineGrid[1], fineGrid[2], fineOn ? 1.0f : 0.0f};
+            m_dev->SetPixelShaderConstantF(32, fineGridOn, 1);
         }
     }
     else
@@ -1284,6 +1305,7 @@ HRESULT Shadows::DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9*
         if (oldNormals)
             oldNormals->Release();
         m_dev->SetPixelShaderConstantF(20, oldDetail, 2);
+        m_dev->SetPixelShaderConstantF(22, oldShading, 1);
         m_dev->SetTexture(7, oldDetailMap);
         for (int k = 0; k < 9; ++k)
             m_dev->SetSamplerState(7, kDetailSamplerStates[k], oldSamp7[k]);
@@ -1295,6 +1317,12 @@ HRESULT Shadows::DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9*
             m_dev->SetTexture(10, oldStampPlots);
             m_dev->SetTexture(11, oldStampAtlas);
             m_dev->SetPixelShaderConstantF(23, oldSheet, 9);
+            m_dev->SetTexture(8, oldFine);
+            m_dev->SetPixelShaderConstantF(32, oldFineGrid, 1);
+            for (int k = 0; k < 8; ++k)
+                m_dev->SetSamplerState(8, kShadowSamplerStates[k], oldSamp8[k]);
+            if (oldFine)
+                oldFine->Release();
             for (int k = 0; k < 6; ++k)
             {
                 m_dev->SetSamplerState(9, kMixSamplerStates[k], oldSamp9[k]);

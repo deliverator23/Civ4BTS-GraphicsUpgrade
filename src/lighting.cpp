@@ -827,7 +827,7 @@ void Lighting::Restore()
     RestoreHeadroom();
 }
 
-void Lighting::TerrainConstants(float* out, float normalSpacing, UINT normalCells) const
+void Lighting::TerrainConstants(float* out, float normalSpacing, UINT normalCells, bool fromNormals) const
 {
     // The light's part: once per frame (and again if the lighting was switched on or off since).
     if (m_terrainFrame != m_frame || m_terrainEnabled != enabled)
@@ -837,8 +837,9 @@ void Lighting::TerrainConstants(float* out, float normalSpacing, UINT normalCell
         TerrainLight();
     }
     memcpy(out, m_terrainBase, sizeof(m_terrainBase));
-    // The draw's part: per-pixel lighting where the sun has turned from the baked one and a normal map is given.
-    const bool perPixel = m_terrainTurned && normalSpacing > 0 && normalCells > 0;
+    // The draw's part: per-pixel lighting where the sun has turned from the baked one (or TerrainShading shades from
+    // the normals) and a normal map is given.
+    const bool perPixel = (m_terrainTurned || fromNormals) && normalSpacing > 0 && normalCells > 0;
     if (perPixel)
     {
         out[28] = 1.0f / (normalSpacing * normalCells);

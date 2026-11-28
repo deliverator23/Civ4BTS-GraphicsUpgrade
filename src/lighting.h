@@ -43,8 +43,9 @@ public:
     void Restore();
     // Pixel shader constants c11-c18 for terrain_shadow.hlsl: baked ambient, 1 / baked sun, ambient, sun,
     // (1 = re-light), towards the new sun, towards the baked sun, normal map (scale, offset, on). normalSpacing: the
-    // terrain normal map's world units per texel (0 = no normal map), normalCells its size.
-    void TerrainConstants(float* out32, float normalSpacing, UINT normalCells) const;
+    // terrain normal map's world units per texel (0 = no normal map), normalCells its size. fromNormals: [lighting]
+    // TerrainShading normals or mesh, which need the normal map (and the re-light) even with the sun where BtS baked it.
+    void TerrainConstants(float* out32, float normalSpacing, UINT normalCells, bool fromNormals = false) const;
     // Once per lightmap texture: log how well BtS's bake matches "ambient + sun x amount" (the re-light's assumption).
     void CheckLightmap(IDirect3DBaseTexture9* lightmap);
     void ReleaseAll();  // our tree shader

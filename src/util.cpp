@@ -278,6 +278,7 @@ std::string KeyName(UINT vk)
     case VK_PRIOR: return "PageUp";
     case VK_NEXT: return "PageDown";
     case VK_SCROLL: return "ScrollLock";
+    case VK_OEM_MINUS: return "-";
     }
     char buf[8];
     snprintf(buf, sizeof(buf), "0x%02X", vk);
@@ -681,6 +682,25 @@ void LoadConfig()
     g_config.detailNormalsKey = IniKey(ini, L"textures", L"DetailNormalsToggleKey", '6');
     g_config.detailNormalStrength = (std::max)(
         0.0f, static_cast<float>(_wtof(IniString(ini, L"textures", L"DetailNormalStrength", L"1").c_str())));
+    {
+        std::wstring shading = IniString(ini, L"lighting", L"TerrainShading", L"baked");
+        for (auto& c : shading)
+            c = static_cast<wchar_t>(towlower(c));
+        g_config.terrainShading = shading == L"normals" || shading == L"1" ? 1
+                                  : shading == L"mesh" || shading == L"2"    ? 2
+                                  : shading == L"fine" || shading == L"3"    ? 3
+                                                                             : 0;
+        if (g_config.terrainShading == 0 && shading != L"baked" && shading != L"0")
+        {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "settings: [lighting] TerrainShading=%ls should be baked, normals, mesh or fine; baked used",
+                     shading.c_str());
+            g_settingsWarnings.push_back(msg);
+        }
+    }
+    g_config.meshNormalStrength = (std::max)(0.0f, (std::min)(1.0f, static_cast<float>(_wtof(
+        IniString(ini, L"lighting", L"MeshNormalStrength", L"1").c_str()))));
+    g_config.terrainShadingKey = IniKey(ini, L"lighting", L"TerrainShadingToggleKey", VK_OEM_MINUS);
     g_config.blendTileClamp = IniInt(ini, L"textures", L"BlendTileClamp", 1) != 0;
     g_config.modelsUnderBorders = IniList(ini, L"textures", L"ModelsUnderBorders", L"");
     g_config.areaBorderTextures = IniList(ini, L"textures", L"AreaBorderTextures", L"");

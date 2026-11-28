@@ -48,6 +48,7 @@
 #include "../src/jigsaw.h"
 #include "../src/matrix.h"
 #include "../src/plot_stamps.h"
+#include "../src/fine_normals.h"
 #include "../src/hill_field.h"
 #include "../src/terrain_cells.h"
 #include "../src/terrain_patch.h"
@@ -822,7 +823,8 @@ static int SeaScene(IDirect3DDevice9* dev, int frames)
 //   slope            the terrain drawn from a vertex and index buffer (as BtS does) as a 5x5 grid, 250 apart, sloping
 //                    z = 0.2 x: the proxy reads its heights for per-pixel lighting (traces save terrain_normals.bmp)
 //   ridge            the same grid, flat but for a 300-high ridge along x = 0: with the sun going towards -x, the
-//                    ridge shades the ground at x = -250 (hill shadows); adds " hill=." (blue at (-250,0))
+//                    ridge shades the ground at x = -250 (hill shadows); adds " hill=." (blue at (-250,0)) and " side=."
+//                    (blue at (-125,100), half way up the ridge's west face: slope 1.2)
 //   sunk             the same grid, flat at z = 150, over the caster: it's underground, so no shadow on its sunward
 //                    side; adds " sunk=." (blue at (50,0)). ground50: flat at z = 50, under the caster: it still
 //                    casts, onto (-50,0); adds " above=.". shallow: flat at z = 109, just over the caster: no shadow
@@ -1213,7 +1215,7 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
         return reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(lr.pBits) + py * lr.Pitch)[px];
     };
     unsigned lit = 0, shadowed = 0, lit2 = 0, shadowed2 = 0, casterRed = 0, blobPixel = 0, partPixel = 0,
-             sunkPixel = 0, abovePixel = 0, shallowPixel = 0, farPixel = 0, buildingPixel = 0, paintedPixel = 0, overlayPixel = 0, hillPixel = 0, footingPixel = 0;
+             sunkPixel = 0, abovePixel = 0, shallowPixel = 0, farPixel = 0, buildingPixel = 0, paintedPixel = 0, overlayPixel = 0, hillPixel = 0, sidePixel = 0, footingPixel = 0;
     int restored = 1, reset = 1;
     for (int f = 0; f < frames; ++f)
     {
@@ -1756,6 +1758,7 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
             paintedPixel = pixel(lr, -300, 300) & 0xFF;
             overlayPixel = pixel(lr, -300, -300) & 0xFF;
             hillPixel = pixel(lr, -250, 0) & 0xFF;
+            sidePixel = pixel(lr, -125, 100) & 0xFF;
             footingPixel = pixel(lr, 340, 300) & 0xFF;
             sys->UnlockRect();
         }
@@ -1794,7 +1797,7 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
         printf(" bld=%u painted=%u ui=%u footing=%u reused=%d", buildingPixel, paintedPixel, overlayPixel,
                footingPixel, reused);
     if (ridge)
-        printf(" hill=%u", hillPixel);
+        printf(" hill=%u side=%u", hillPixel, sidePixel);
     if (sunk)
         printf(" sunk=%u", sunkPixel);
     if (ground50)
@@ -5197,6 +5200,88 @@ static int ExeLayoutTest(const wchar_t* path, bool steam)
     return 0;
 }
 
+// test_proxy finenormals: the fine normal grid (fine_normals.h). Prints "FINENORMALS name=0/1 ...".
+static int FineNormalsTest()
+{
+    using namespace FineNormals;
+    // tags: never 0; one per kCells x kCells block of the world, the blocks below 0 too (floor division)
+    const bool tags = Tag(0, 0) == 1 && Tag(kCells - 1, 0) == 1 && Tag(kCells, 0) == 2 && Tag(-1, 0) == 16 &&
+                      Tag(0, kCells) == 17 && Tag(0, -1) == 1 + 16 * 7 && Tag(16 * kCells, 8 * kCells) == 1 &&
+                      Block(-1) == -1 && Block(-kCells) == -1 && Block(-kCells - 1) == -2;
+    // a terraced slope: heights 0.3 a cell (spacing 2.8) rounded to whole numbers, as BtS keeps them
+    Grid g;
+    g.Reset(2.8f);
+    const float slope = 0.3f / 2.8f;
+    for (int y = -20; y <= 20; ++y)
+        for (int x = -20; x <= 20; ++x)
+            g.Set(x, y, std::round(0.3f * x));
+    float worstRaw = 0, worstSmooth = 0;
+    const float truth = -slope / std::sqrt(1 + slope * slope);
+    for (int y = -8; y <= 8; ++y)
+        for (int x = -8; x <= 8; ++x)
+        {
+            float n[3];
+            g.Normal(x, y, n);
+            worstSmooth = (std::max)(worstSmooth, std::fabs(n[0] - truth));
+            const float raw = -(g.At(x + 1, y) - g.At(x - 1, y)) / (2 * 2.8f);
+            worstRaw = (std::max)(worstRaw, std::fabs(raw / std::sqrt(1 + raw * raw) - truth));
+        }
+    // the terraces put the bare differences out by ~0.1; the plane fit takes most of that out
+    const bool terraces = worstRaw > 0.08f && worstSmooth < 0.4f * worstRaw;
+    // a plane stays a plane: the fitted normal is the plane's exactly
+    Grid p;
+    p.Reset(2.8f);
+    for (int y = -10; y <= 10; ++y)
+        for (int x = -10; x <= 10; ++x)
+            p.Set(x, y, 0.5f * x - 0.25f * y + 40);
+    float pn[3];
+    p.Normal(0, 0, pn);
+    const float len = std::sqrt(1 + (0.5f / 2.8f) * (0.5f / 2.8f) + (0.25f / 2.8f) * (0.25f / 2.8f));
+    const bool plane = std::fabs(pn[0] + 0.5f / 2.8f / len) < 1e-4f && std::fabs(pn[1] - 0.25f / 2.8f / len) < 1e-4f &&
+                       std::fabs(pn[2] - 1 / len) < 1e-4f;
+    // a cell overwritten by the same cell a block further on no longer holds the first part of the map
+    Grid w;
+    w.Reset(2.8f);
+    w.Set(5, 7, 10.0f);
+    const bool held = w.Holds(5, 7) && !w.Holds(5 + kCells, 7) && std::isnan(w.At(5 + kCells, 7));
+    w.Set(5 + kCells, 7, 20.0f);
+    float wn[3];
+    const bool overwritten = !w.Holds(5, 7) && w.Holds(5 + kCells, 7) && w.At(5 + kCells, 7) == 20.0f &&
+                             !w.Normal(5, 7, wn);
+    // texels: alpha = the tag, 0 (and grey) where not held; rgb the normal; flat ground straight up
+    Grid t;
+    t.Reset(2.8f);
+    for (int y = -5; y <= 5; ++y)
+        for (int x = -kCells - 5; x <= -kCells + 5; ++x)
+            t.Set(x, y, 50.0f);
+    const uint32_t flat = t.Texel(-kCells, 0), none = t.Texel(0, 0);
+    // ...and by texture position (as uploaded): the block below 0 the cell holds, not the first block's
+    Grid u;
+    u.Reset(2.8f);
+    for (int y = -5; y <= 5; ++y)
+        for (int x = -5; x <= 5; ++x)
+            u.Set(x, y, 50.0f + 2.8f * x);  // a slope of 1 along x, crossing from block -1 to block 0
+    const uint32_t west = u.TexelAt(kCells - 1, 0), east = u.TexelAt(0, 0);
+    const bool texel = (flat >> 24) == Tag(-kCells, 0) && (flat & 0xFFFFFF) == 0x8080FF && none == 0x00808080u &&
+                       west == u.Texel(-1, 0) && (west >> 24) == Tag(-1, 0) && east == u.Texel(0, 0) &&
+                       ((west >> 16) & 255) < 60 && ((west >> 16) & 255) == ((east >> 16) & 255);
+    // the edge of what's known: cells not held left out of the fit, so a slope read on one side of a cell only is still
+    // its own slope there (no tilt towards the unknown), and an unknown cell has no normal
+    Grid e;
+    e.Reset(2.8f);
+    for (int y = -10; y <= 10; ++y)
+        for (int x = 0; x <= 10; ++x)
+            e.Set(x, y, 60.0f + 0.4f * x);
+    float en[3];
+    const float elen = std::sqrt(1 + (0.4f / 2.8f) * (0.4f / 2.8f));
+    const bool edge = e.Normal(0, 0, en) && std::fabs(en[0] + 0.4f / 2.8f / elen) < 1e-4f && std::fabs(en[1]) < 1e-4f &&
+                      !e.Normal(-1, 0, en);
+    printf("FINENORMALS tags=%d terraces=%d plane=%d held=%d overwritten=%d texel=%d edge=%d\n", tags, terraces, plane,
+           held, overwritten, texel, edge);
+    printf("FINENORMALS terraced slope: worst normal error bare %.3f, plane fit %.4f\n", worstRaw, worstSmooth);
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc > 2 && wcscmp(argv[1], L"exelayout") == 0)
@@ -5211,6 +5296,8 @@ int wmain(int argc, wchar_t** argv)
         return RiverLayerTest();
     if (argc > 1 && wcscmp(argv[1], L"hillfield") == 0)
         return HillFieldTest();
+    if (argc > 1 && wcscmp(argv[1], L"finenormals") == 0)
+        return FineNormalsTest();
     if (argc > 1 && wcscmp(argv[1], L"jigsaw") == 0)
         return JigsawTest(argc > 2 ? argv[2] : nullptr);
     if (argc > 1 && wcscmp(argv[1], L"drape") == 0)

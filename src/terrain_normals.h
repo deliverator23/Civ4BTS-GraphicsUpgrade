@@ -13,6 +13,7 @@
 #pragma once
 #include "common.h"
 #include "area_border_drape.h"
+#include "fine_normals.h"
 #include "terrain_cells.h"
 #include "trace.h"
 
@@ -71,6 +72,12 @@ public:
     // until something was, or if the texture can't be made. The hill shadows and the waves' draping read it.
     IDirect3DTexture9* HeightTexture() { return m_spacing > 0 && EnsureHeightTexture() ? m_heightTex : nullptr; }
     float Spacing() const { return m_spacing; }
+    float VertexSpacing() const { return m_vertexSpacing; }  // between the terrain's own vertices (0 until read)
+    // [lighting] TerrainShading fine (fine_normals.h): the vertices read into the fine grid too while on (buffers read
+    // before are read again as they're drawn). FineTexture: its normals (A8R8G8B8, kCells square, wrapping; a = the
+    // cell's tag), or null while off or before anything was read; at VertexSpacing() a texel.
+    void SetFine(bool on) { m_fineOn = on; }
+    IDirect3DTexture9* FineTexture();
     UINT Cells() const { return m_cells; }
     // The terrain's height at world (x, y), from the nearest cell; NaN where it hasn't been read.
     float GroundAt(float x, float y) const
@@ -152,8 +159,20 @@ private:
     bool EnsureHeightTexture();  // made and uploaded if the heights changed since
 
     IDirect3DDevice9* m_dev;
-    // vertex buffers already read (or not readable), with the places (mtxWorld's translation) they were read at
-    std::unordered_map<const void*, std::vector<std::array<float, 3>>> m_done;
+    // vertex buffers already read (or not readable), with the places (mtxWorld's translation) they were read at, and
+    // for the fine grid whether they were read into it there and the cell of their first vertex in it
+    struct Place
+    {
+        std::array<float, 3> at;
+        int probeX = 0, probeY = 0;
+        bool fine = false, unreadable = false;
+    };
+    std::unordered_map<const void*, std::vector<Place>> m_done;
+    void CaptureFine(const std::vector<float>& world, UINT count, Place& place);
+    FineNormals::Grid m_fine;
+    bool m_fineOn = false;
+    IDirect3DTexture9* m_fineTex = nullptr;
+    TerrainCells::Rect m_fineNew;  // texels to work out again and upload
     std::vector<float> m_heights;            // world z per cell; NaN = unknown
     float m_spacing = 0;                     // world units between grid cells (GridSpacingFor, from the first buffer)
     float m_vertexSpacing = 0;               // ...and between the terrain's own vertices

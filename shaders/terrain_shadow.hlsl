@@ -12,6 +12,12 @@
 // Per pixel, when the sun's direction differs from the one BtS baked with: amount += N . L' - N . L_baked, with N from
 // the terrain normal map (s5; built from the terrain's own vertex buffers). At BtS's direction that adds
 // nothing, so the terrain stays exactly as baked; as the sun moves, the hill shading follows it.
+// [lighting] TerrainShading (c22): the lightmap is coarse (about 18 world units a texel against the mesh's 2.8), so at a
+// sharp crest a texel averages the lit face with the one behind it, and the correction above can't take that out.
+// normals (x = 1): amount = N . L' where the normal is known, the lightmap left out. mesh (Shader Model 3, y > 0): N is
+// also turned towards each triangle's own slope (the world position's screen derivatives), at the mesh's spacing,
+// where it differs by more than BtS's whole-number heights can put it out. fine (Shader Model 3, c32 and s8): N from a
+// second normal map at the vertices' spacing, each normal a plane fitted through the terraces, where it holds the ground.
 // Detail normals ([terrain] DetailNormals): the ground's small bumps, tiled like the detail texture. They tilt that
 // normal, and amount += N_detail . L' - N . L': the bumps are lit by the sun as it is now. They come from a normal
 // map shipped with the detail texture (s7, tangent space: red along +u, green along -v), or else from the detail
@@ -55,7 +61,13 @@ float4 f4DetailAxes : register(c20);      // xy: world direction of +u in the de
 float4 f4DetailNormal : register(c21);    // x = strength of s7's normal map, y = strength of the normals made from
                                           // the detail texture (0 = none), zw = one detail texel in uv
 sampler2D DetailNormals : register(s7);   // a normal map for the detail texture, or nothing (f4DetailNormal.x = 0)
+float4 f4Shading : register(c22);         // x = 1: shade from the normals, not the lightmap; y = how far the normal turns
+                                          // to the mesh's own slope (Shader Model 3 only)
 #ifdef SM3
+// TerrainShading fine (fine_normals.h): normals at the vertices' spacing, fitted planes, kCells (1024) square,
+// wrapping; a = the tag of the part of the map a texel holds (1 + block x mod 16 + 16 x (block y mod 8)).
+sampler2D FineNormals : register(s8);
+float4 f4Fine : register(c32);            // x = 1 / (spacing x cells), y = 0.5 / cells, z = 1 / spacing, w = 1: on
 float4 f4Sheet : register(c23);           // the blend sheet: xy = its size in texels; w = 1: read inside the tile
 float4 f4Debug : register(c24);           // [debug] TerrainDebug 4: w = 1, a flat colour (rgb) with the sheet's alpha
 // [terrain tiles] MixedCoastBlend: on a coast square of two or more land terrains with paired lists, each of those
@@ -200,7 +212,7 @@ struct VSOut
     float2 lightmap : TEXCOORD2;
     float2 detail : TEXCOORD3;
     float4 shadow : TEXCOORD4;
-    float2 worldXY : TEXCOORD5;
+    float3 world : TEXCOORD5;    // the world position (z: TerrainShading mesh's slopes)
 #ifdef SM3
     float2 baseAt : TEXCOORD6;   // the base coordinates again, read at the centroid
     float2 worldAt : TEXCOORD7;  // and the world position (MixWeight's square)
@@ -222,17 +234,18 @@ VSOut VSMain(float3 pos : POSITION, float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOOR
     o.worldAt = world.xy;
 #endif
     o.shadow = mul(world, mtxShadow);
-    o.worldXY = world.xy;
+    o.world = world.xyz;
     return o;
 }
 
 float4 PSMain(float2 base : TEXCOORD0, float2 fow : TEXCOORD1, float2 lightmap : TEXCOORD2, float2 detail : TEXCOORD3,
-              float4 shadow : TEXCOORD4, float2 worldXY : TEXCOORD5
+              float4 shadow : TEXCOORD4, float3 world : TEXCOORD5
 #ifdef SM3
               , float2 baseAt : TEXCOORD6_centroid, float2 worldAt : TEXCOORD7_centroid
 #endif
               ) : COLOR
 {
+    float2 worldXY = world.xy;
 #ifdef SM3
     float2 sheetUV = SheetCoords(base, baseAt);
     float4 b = tex2Dgrad(TerrainBase, sheetUV, ddx(base), ddy(base));
@@ -252,7 +265,40 @@ float4 PSMain(float2 base : TEXCOORD0, float2 fow : TEXCOORD1, float2 lightmap :
     float4 nm = tex2D(TerrainNormals, grid);
     float3 n = nm.rgb * 2 - 1;
     float known = f4NormalMap.z * nm.a;
-    amount += known * (dot(n, f4LightNew.xyz) - dot(n, f4LightBaked.xyz));
+#ifdef SM3
+    if (f4Fine.w > 0)
+    {
+        // the nearest cell's own texel (read at its centre, so exactly) says whether the fine grid holds this ground
+        float2 cell = floor(worldXY * f4Fine.z + 0.5);
+        float own = tex2Dlod(FineNormals, float4((cell + 0.5) * (2 * f4Fine.y), 0, 0)).a * 255;
+        float2 block = floor(cell / 1024);
+        float2 m = block - float2(16, 8) * floor(block / float2(16, 8));
+        if (abs(own - (1 + m.x + 16 * m.y)) < 0.5)
+        {
+            n = normalize(tex2D(FineNormals, worldXY * f4Fine.x + f4Fine.y).rgb * 2 - 1);
+            known = f4NormalMap.z;
+        }
+    }
+    if (f4Shading.y > 0)
+    {
+        // the triangle's own slope: its plane through the pixel's world position, turned to face up
+        float3 tri = cross(ddx(world), ddy(world));
+        float len = length(tri);
+        if (len > 1e-12)
+        {
+            tri *= (tri.z < 0 ? -1.0 : 1.0) / len;
+            // BtS's heights are whole numbers, terraces a unit high: a triangle's slope can be out by up to one unit a
+            // vertex step on each axis (c22.z), which shows as contour lines. So the triangle's slope is taken only
+            // where it differs from the smooth normals' by more than that: at real edges, such as dune crests.
+            float2 gTri = -tri.xy / max(tri.z, 0.1), gSmooth = -n.xy / max(n.z, 0.1);
+            float edge = known > 0 ? smoothstep(1.5 * f4Shading.z, 3.0 * f4Shading.z, length(gTri - gSmooth)) : 1;
+            n = normalize(lerp(known > 0 ? n : tri, tri, edge * f4Shading.y));
+            known = f4NormalMap.z;
+        }
+    }
+#endif
+    float relit = amount + known * (dot(n, f4LightNew.xyz) - dot(n, f4LightBaked.xyz));
+    amount = lerp(relit, dot(n, f4LightNew.xyz), known * f4Shading.x);
     // Detail normals: a slope in the detail texture's tangent space (x along +u, y along -v), into the world.
     float3 d = tex2D(TerrainDetail, detail).rgb;
     const float3 kLuma = float3(0.299, 0.587, 0.114);

@@ -91,7 +91,8 @@ one with GraphicsUpgrade's effects as you have them (`..._on.png`) and one with 
 (`..._off.png`). They go in `%LOCALAPPDATA%\GraphicsUpgrade\bts\screenshots`.
 
 To use other keys, change them in `GraphicsUpgrade.ini`: `ToggleKey` in the `[water]`, `[shadows]` and `[lighting]`
-sections, `LightCycleToggleKey` in `[lighting]` for pausing the day–night cycle, `ToggleKey` and
+sections, `LightCycleToggleKey` in `[lighting]` for pausing the day–night cycle, `TerrainShadingToggleKey` in
+`[lighting]` (Ctrl+Shift+-) for stepping through the terrain's shading, `ToggleKey` and
 `DetailNormalsToggleKey` in `[textures]` for the filtering and the ground's bumps, and `CompareKey` in `[general]` for the
 screenshots. Each can be a number, a letter, a key name such as `F11` or `Numpad5`, a symbol such as `/`, or `none`.
 `KeyModifiers` in `[general]` sets the Ctrl+Shift part.
@@ -124,6 +125,7 @@ The ones you're most likely to want:
 | `[reflection] Size` | Reflection sharpness: 1024, or 512 to save a little speed |
 | `[lighting] Enabled` | GraphicsUpgrade's lighting (1), or BtS's own (0) |
 | `[lighting] LightCycleOn` | The day–night cycle on (1) or off (0) |
+| `[lighting] TerrainShading` | How slopes are shaded: `baked` (BtS's lightmap, turned with the sun; soft, so sharp ridges come out darker or lighter than they face), `normals` (from the slopes and the sun alone), `mesh` (as `normals`, plus each triangle's own slope at sharp edges; `MeshNormalStrength` 0 to 1) or `fine` (slopes at the terrain's full detail around the view, smoothed of BtS's whole-number height steps: crisp and smooth; about 9 MB). `TerrainShadingToggleKey` (Ctrl+Shift+-) steps through them |
 | `[textures] Anisotropy` | How sharp distant ground, roads and water stay: 2 to 16, or 1 for BtS's own filtering |
 | `[textures] DetailNormals` | Bumps on the ground that catch the sun (1) or not (0); needs the lighting on |
 | `[textures] DetailBumpiness` | How bumpy the ground looks (0 = only where a mod gives a normal map) |

@@ -37,6 +37,14 @@ public:
     // [debug] TerrainDebug 4: the terrain drawn as this flat colour (rgb, 0-1) with its blend sheet's alpha as our
     // shader reads it (inside the tile: BlendTileClamp); w = 1: on (PS c24 of the Shader Model 3 terrain shader).
     float debugFlat[4] = {};
+    // [lighting] TerrainShading (PS c22 of the terrain shader): x = 1: shade from the normals, not the lightmap; y = how
+    // far the normals turn to the mesh's own slopes (> 0: the Shader Model 3 terrain shader); z = 1 / the terrain's
+    // vertex spacing: the most a whole-number height can put a triangle's slope out.
+    float shading[4] = {};
+    // TerrainShading fine: the fine normal map (s8 of the Shader Model 3 terrain shader), or null, and its mapping (c32:
+    // world xy -> uv scale and offset, 1 / spacing, 1 = on).
+    IDirect3DTexture9* fineNormals = nullptr;
+    float fineGrid[4] = {};
     // Set each frame from the lighting: the sun's travel direction now, and how dark shadows are now as a fraction
     // of their settings (the light cycle).
     const float* sunDirection = g_config.sunDirection;

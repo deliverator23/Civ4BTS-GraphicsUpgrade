@@ -12,6 +12,15 @@ void LogPresentParameters(const char* what, const D3DPRESENT_PARAMETERS* pp);
 
 namespace
 {
+// [lighting] TerrainShading's values, as the log names them.
+const char* TerrainShadingName(int mode)
+{
+    return mode == 3 ? "fine (normals at the vertices' spacing, each a plane fitted through the terraces)"
+         : mode == 2 ? "mesh (the normals turned to each triangle's own slope at edges)"
+                     : mode == 1 ? "normals (slopes shaded from the normals and the sun, the lightmap left out)"
+                                 : "baked (BtS's lightmap, turned with the sun by the normals)";
+}
+
 const char* PrimName(D3DPRIMITIVETYPE t)
 {
     switch (t)
@@ -127,10 +136,14 @@ ProxyDevice::ProxyDevice(IDirect3DDevice9* real, ProxyD3D9* parent)
     if (m_ghost)
         Log::Write("ghost on from start (offset %g,%g,%g)", g_config.ghostOffset[0], g_config.ghostOffset[1],
                    g_config.ghostOffset[2]);
+    m_terrainShading = g_config.terrainShading;
+    if (m_effects && m_terrainShading)
+        Log::Write("terrain shading: %s from start", TerrainShadingName(m_terrainShading));
     std::string modifiers = std::string(g_config.keyCtrl ? "ctrl+" : "") + (g_config.keyShift ? "shift+" : "") +
                             (g_config.keyAlt ? "alt+" : "");
     Log::Write("hotkeys (%skey): water %s, water normal map %s, shadows %s, lighting %s, light cycle %s, filtering %s, "
-               "detail normals %s, reflection %s, reflection overlay %s, shadow overlay %s, ghost %s, trace %s",
+               "detail normals %s, reflection %s, reflection overlay %s, shadow overlay %s, ghost %s, trace %s, "
+               "terrain shading %s",
                modifiers.c_str(),
                KeyName(g_config.waterKey).c_str(), KeyName(g_config.waterNormalKey).c_str(),
                KeyName(g_config.shadowsKey).c_str(),
@@ -138,7 +151,8 @@ ProxyDevice::ProxyDevice(IDirect3DDevice9* real, ProxyD3D9* parent)
                KeyName(g_config.anisotropyKey).c_str(), KeyName(g_config.detailNormalsKey).c_str(),
                KeyName(g_config.reflectionKey).c_str(),
                KeyName(g_config.overlayKey).c_str(), KeyName(g_config.shadowOverlayKey).c_str(),
-               KeyName(g_config.ghostKey).c_str(), g_config.tracesEnabled ? KeyName(g_config.traceKey).c_str() : "off");
+               KeyName(g_config.ghostKey).c_str(), g_config.tracesEnabled ? KeyName(g_config.traceKey).c_str() : "off",
+               KeyName(g_config.terrainShadingKey).c_str());
     // The keys the polling in Present acts on, kept from the game so that they don't set off its own commands too.
     std::vector<UINT> keys = {g_config.terrainDebugKey};
     if (g_config.tracesEnabled)
@@ -147,7 +161,7 @@ ProxyDevice::ProxyDevice(IDirect3DDevice9* real, ProxyD3D9* parent)
         keys.insert(keys.end(), {g_config.waterKey, g_config.waterNormalKey, g_config.shadowsKey, g_config.lightingKey,
                                  g_config.lightCycleKey, g_config.anisotropyKey, g_config.detailNormalsKey,
                                  g_config.reflectionKey, g_config.overlayKey, g_config.shadowOverlayKey,
-                                 g_config.ghostKey, g_config.compareKey});
+                                 g_config.ghostKey, g_config.compareKey, g_config.terrainShadingKey});
     D3DDEVICE_CREATION_PARAMETERS created = {};
     real->GetCreationParameters(&created);
     HotkeyFilter::Start(created.hFocusWindow, keys);
@@ -410,6 +424,11 @@ HRESULT ProxyDevice::Present(CONST RECT* pSourceRect, CONST RECT* pDestRect, HWN
     {
         m_detail.enabled = !m_detail.enabled;
         Log::Write("detail normals %s at frame %u", m_detail.enabled ? "on" : "off", m_frame);
+    }
+    if (m_effects && combo(g_config.terrainShadingKey, m_shadingKeyWasDown))
+    {
+        m_terrainShading = (m_terrainShading + 1) % 4;
+        Log::Write("terrain shading: %s at frame %u", TerrainShadingName(m_terrainShading), m_frame);
     }
     if (m_effects && combo(g_config.lightCycleKey, m_lightCycleKeyWasDown))
     {
@@ -1150,9 +1169,27 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
         m_lightmapSavedFor = m_trace.Dir();
     }
     IDirect3DTexture9* normals = m_light.enabled && vs && vs->btsTerrain ? m_terrain.Texture() : nullptr;
-    m_light.TerrainConstants(m_terrainLight, normals ? m_terrain.Spacing() : 0, m_terrain.Cells());
+    m_light.TerrainConstants(m_terrainLight, normals ? m_terrain.Spacing() : 0, m_terrain.Cells(),
+                             m_effects && m_terrainShading > 0);
     m_shadows.terrainLight = m_light.enabled ? m_terrainLight : nullptr;
     m_shadows.terrainNormals = normals;
+    m_shadows.shading[0] = m_terrainShading >= 1 ? 1.0f : 0.0f;
+    m_shadows.shading[1] = m_terrainShading == 2 ? g_config.meshNormalStrength : 0.0f;
+    // TerrainShading fine: the fine grid read while it's on, and its normals for the terrain shader (c32, s8)
+    m_terrain.SetFine(m_effects && m_light.enabled && m_terrainShading == 3);
+    IDirect3DTexture9* fine = normals && m_terrainShading == 3 ? m_terrain.FineTexture() : nullptr;
+    m_shadows.fineNormals = fine;
+    if (fine)
+    {
+        const float s = m_terrain.VertexSpacing(), cells = static_cast<float>(FineNormals::kCells);
+        m_shadows.fineGrid[0] = 1.0f / (s * cells);
+        m_shadows.fineGrid[1] = 0.5f / cells;
+        m_shadows.fineGrid[2] = 1.0f / s;
+        m_shadows.fineGrid[3] = 1.0f;
+    }
+    // BtS's heights are whole numbers, so a triangle's slope can be off by up to one height unit over one vertex step
+    // (the terraces): the mesh's own slope is used only where it differs from the normals' by more (terrain_shadow.hlsl)
+    m_shadows.shading[2] = m_terrain.VertexSpacing() > 0 ? 1.0f / m_terrain.VertexSpacing() : 0.36f;
     m_shadows.detailNormals = &m_detail;
     m_shadows.detailAxes = m_terrain.DetailAxes();
     m_shadows.decalLight = fixedFunction ? m_light.DecalLight() : nullptr;  // roads are drawn unlit

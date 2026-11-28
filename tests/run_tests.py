@@ -1168,6 +1168,7 @@ def main():
     dlog = open(os.path.join(TEST, 'light_defkeys', 'out', 'test_proxy', 'session.log'), encoding='latin-1').read()
     check('water 1, water normal map 7, ' in dlog and 'filtering 5, detail normals 6, ' in dlog,
           'by default Ctrl+Shift+7 cycles the water normal maps and Ctrl+Shift+6 switches the detail normals')
+    check(', terrain shading -' in dlog, 'by default Ctrl+Shift+- steps through [lighting] TerrainShading')
     # Anisotropic filtering: on by default at the INI's 8 (or the card's most, if less); Anisotropy=1 turns it off.
     alog = open(os.path.join(TEST, 'light_keys', 'out', 'test_proxy', 'session.log'), encoding='latin-1').read()
     light_run('noaniso', '[textures]\nAnisotropy=1\n')
@@ -1399,6 +1400,81 @@ def main():
           f'(blue {pp.get("lit")}, expected {expect_pp}, as baked {pb.get("lit")})')
     check(pb.get('lit') == shadow['off'].get('lit'),
           f'sun where BtS baked it: terrain exactly as baked ({pb.get("lit")} = {shadow["off"].get("lit")})')
+
+    # [lighting] TerrainShading, with the sun where BtS baked it. normals: the slope shaded from its normal map texel
+    # and the sun alone (amount = N.L), the lightmap (204, an amount of about 1.3) left out. mesh, through the Shader
+    # Model 3 shader: on the plain slope the triangles agree with the normals (no edge), so the same; half way up the
+    # ridge's west face (slope 1.2) the normals, smoothed over the ridge, are much flatter than the triangle, so there
+    # it takes the triangle's own slope, (-1.2, 0, 1) normalised; turned the wrong way (mirrored in x) it would differ
+    # by well over 10.
+    def shaded_blue(normal):
+        nl = max(0.0, sum(a * b for a, b in zip(normal, lb)))
+        lm_ = min(1.0, max(0.0, 0.5 * (amb_b + sun_b * nl)))
+        return round(255 * min(1.0, max(0.0, (0xE6 / 255) * (0x66 / 255 + 0x80 / 255 + lm_ - 1))))
+    face = [-1.2 / math.sqrt(2.44), 0.0, 1 / math.sqrt(2.44)]
+    expect_n, expect_face, mirrored = shaded_blue(n), shaded_blue(face), shaded_blue([-face[0], 0.0, face[2]])
+    tn, tnlog = shadow_run('shading_normals', 0, 'slope', baked + 'MatchShadowDirection=0\nTerrainShading=normals\n')
+    tm, tmlog = shadow_run('shading_mesh', 0, 'slope', baked + 'MatchShadowDirection=0\nTerrainShading=mesh\n')
+    tb, tblog = shadow_run('shading_bogus', 0, 'slope', baked + 'MatchShadowDirection=0\nTerrainShading=wobbly\n')
+    rn, _ = shadow_run('shading_normals', 0, 'ridge', baked + 'MatchShadowDirection=0\nTerrainShading=normals\n')
+    rm, rmlog = shadow_run('shading_mesh', 0, 'ridge', baked + 'MatchShadowDirection=0\nTerrainShading=mesh\n')
+    check(abs(tn.get('lit', 0) - expect_n) <= 3 and abs(expect_n - pb.get('lit', 0)) > 10 and
+          'terrain shading: normals' in tnlog and tn.get('restored') == 1 and tn['released'],
+          f'TerrainShading=normals: the slope shaded from its normal and the sun alone, not the lightmap (blue '
+          f'{tn.get("lit")}, expected {expect_n}; baked {pb.get("lit")})')
+    check(abs(tm.get('lit', 0) - tn.get('lit', 0)) <= 2 and 'terrain shading: mesh' in tmlog and
+          'Shader Model 3 terrain shader can\'t be made' not in tmlog and tm.get('restored') == 1 and tm['released'],
+          f"TerrainShading=mesh on a plain slope: no edge, so as normals (blue {tm.get('lit')}, normals {tn.get('lit')})")
+    check(abs(rm.get('side', 0) - expect_face) <= 3 and abs(mirrored - expect_face) > 10 and
+          abs(rn.get('side', 0) - expect_face) > 5 and rm['released'],
+          f"TerrainShading=mesh at an edge: half way up the ridge's face the triangle's own slope, the right way round "
+          f"(blue {rm.get('side')}, expected {expect_face}; normals there {rn.get('side')}; mirrored {mirrored})")
+    check(tb.get('lit') == pb.get('lit') and 'TerrainShading=wobbly should be baked, normals, mesh or fine' in tblog,
+          f'TerrainShading=wobbly: a warning, and baked as before (blue {tb.get("lit")})')
+
+    # TerrainShading=fine: the fine grid's logic (fine_normals.h), then the game's path. On the plain slope the
+    # plane fit gives the plane: as normals. On the ridge (vertices 250 apart, so the fine grid's cells too) each
+    # cell's normal is the slope of the plane fitted round it (Gaussian weights, sigma 1.2 cells, out to 3, over the
+    # 5 x 5 vertices read); the face's sample half way between cells -1 and 0 reads them bilinearly from 8-bit texels.
+    fout = run([os.path.join(TEST, 'test_proxy.exe'), 'finenormals'])
+    for line in fout.splitlines():
+        if line.startswith('FINENORMALS terraced'):
+            print('  ' + line)
+    m = re.search(r'^FINENORMALS (tags=.*)$', fout, re.M)
+    fn = {k: int(v) for k, v in (kv.split('=') for kv in m.group(1).split())} if m else {}
+    check(fn.get('tags') == 1 and fn.get('held') == 1 and fn.get('overwritten') == 1,
+          'fine grid: each cell tagged with the block of the map it holds (blocks below 0 too); a cell overwritten by '
+          f'the same cell a block on no longer counts for the first {fn}')
+    check(fn.get('terraces') == 1 and fn.get('plane') == 1 and fn.get('edge') == 1 and fn.get('texel') == 1,
+          "fine grid: whole-number terraces averaged out of a slope's normals, a plane kept exact, also at the edge "
+          'of the read ground, texels with the tag in alpha')
+    zr = {-2: 0, -1: 0, 0: 300, 1: 0, 2: 0}
+    wr = {k: math.exp(-0.5 * k * k / 1.44) for k in range(-3, 4)}
+
+    def fine_texel(c):
+        """The cell's texel: the slope of the weighted least-squares line through the heights round it (the ridge
+        doesn't change along y, so the plane fit's along-x slope is the line's)."""
+        ks = [k for k in wr if c + k in zr]
+        sw = sum(wr[k] for k in ks)
+        sk = sum(wr[k] * k for k in ks)
+        skk = sum(wr[k] * k * k for k in ks)
+        sz = sum(wr[k] * zr[c + k] for k in ks)
+        skz = sum(wr[k] * k * zr[c + k] for k in ks)
+        nx = -((sw * skz - sk * sz) / (sw * skk - sk * sk)) / 250
+        ln = math.sqrt(nx * nx + 1)
+        return [int((v * 0.5 + 0.5) * 255 + 0.5) for v in (nx / ln, 0.0, 1 / ln)]
+    mix = [((a_ + b_) / 2) / 255 * 2 - 1 for a_, b_ in zip(fine_texel(-1), fine_texel(0))]
+    ml = math.sqrt(sum(x * x for x in mix))
+    expect_fine = shaded_blue([x / ml for x in mix])
+    tf, tflog = shadow_run('shading_fine', 0, 'slope', baked + 'MatchShadowDirection=0\nTerrainShading=fine\n')
+    rf, rflog = shadow_run('shading_fine', 0, 'ridge', baked + 'MatchShadowDirection=0\nTerrainShading=fine\n')
+    check(abs(tf.get('lit', 0) - tn.get('lit', 0)) <= 2 and 'terrain shading: fine' in tflog and
+          'terrain normals: fine grid (TerrainShading fine): 1024 x 1024 cells' in tflog and
+          tf.get('restored') == 1 and tf['released'],
+          f"TerrainShading=fine on a plain slope: as normals (blue {tf.get('lit')}, normals {tn.get('lit')})")
+    check(abs(rf.get('side', 0) - expect_fine) <= 3 and abs(expect_fine - rn.get('side', 0)) > 5 and rf['released'],
+          f"TerrainShading=fine on the ridge's face: the fine grid's smoothed normals (blue {rf.get('side')}, expected "
+          f"{expect_fine}; normals {rn.get('side')}, mesh {rm.get('side')})")
 
     # Detail normals ([textures] DetailNormals): the detail texture's directions on the ground are read from the
     # terrain's TEXCOORD1 (here u = (x + 500) / 1000, v = 1 - (y + 500) / 1000). A flat detail texture adds no bumps

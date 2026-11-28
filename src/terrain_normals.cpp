@@ -20,16 +20,27 @@ void TerrainNormals::Capture(const ShaderInfo& vs)
     m_dev->GetVertexShaderConstantF(static_cast<UINT>(vs.world), w, 3);
     const std::array<float, 3> place = {w[3], w[7], w[11]};
     auto& places = m_done[vb];
-    bool seen = false;
-    for (const auto& at : places)
-        seen = seen || (std::fabs(at[0] - place[0]) < 0.5f && std::fabs(at[1] - place[1]) < 0.5f &&
-                        std::fabs(at[2] - place[2]) < 0.5f);
-    if (seen || stride < 12)
+    int found = -1;
+    for (size_t k = 0; k < places.size(); ++k)
+        if (std::fabs(places[k].at[0] - place[0]) < 0.5f && std::fabs(places[k].at[1] - place[1]) < 0.5f &&
+            std::fabs(places[k].at[2] - place[2]) < 0.5f)
+            found = static_cast<int>(k);
+    // TerrainShading fine: a buffer read before is read again for the fine grid if it hasn't been yet, or newer
+    // terrain has overwritten its cells there since (its first vertex's cell no longer holds it).
+    const bool fineStale = m_fineOn && m_vertexSpacing > 0 && found >= 0 && !places[found].unreadable &&
+                           (!places[found].fine || !m_fine.Ready() ||
+                            !m_fine.Holds(places[found].probeX, places[found].probeY));
+    if ((found >= 0 && !fineStale) || stride < 12)
     {
         vb->Release();
         return;
     }
-    places.push_back(place);
+    const bool readMain = found < 0;
+    if (readMain)
+    {
+        places.push_back(Place{place});
+        found = static_cast<int>(places.size()) - 1;
+    }
     const double readStart = Perf::Now();
     D3DVERTEXBUFFER_DESC d = {};
     vb->GetDesc(&d);
@@ -43,6 +54,7 @@ void TerrainNormals::Capture(const ShaderInfo& vs)
             Log::Write("terrain normals: terrain vertex buffer can't be read (pool %u, usage 0x%x, fvf 0x%x, %u bytes); "
                        "no per-pixel terrain lighting", d.Pool, d.Usage, d.FVF, d.Size);
         }
+        places[found].unreadable = true;  // not tried again for the fine grid either
         vb->Release();
         return;
     }
@@ -59,77 +71,151 @@ void TerrainNormals::Capture(const ShaderInfo& vs)
         FitDetailAxes(base, count, stride, world);
     vb->Unlock();
 
-    if (m_spacing <= 0)
+    if (readMain)
     {
-        // Grid spacing: the smallest positive step between distinct x values of the first buffer.
-        std::vector<float> xs;
+        if (m_spacing <= 0)
+        {
+            // Grid spacing: the smallest positive step between distinct x values of the first buffer.
+            std::vector<float> xs;
+            for (UINT i = 0; i < count; ++i)
+                xs.push_back(world[i * 3]);
+            std::sort(xs.begin(), xs.end());
+            float step = 0;
+            for (size_t i = 1; i < xs.size(); ++i)
+                if (xs[i] - xs[i - 1] > 0.5f && (step == 0 || xs[i] - xs[i - 1] < step))
+                    step = xs[i] - xs[i - 1];
+            if (step <= 0)
+            {
+                vb->Release();
+                return;
+            }
+            m_vertexSpacing = step;
+            const float span = MapSpan(vs);
+            m_spacing = GridSpacingFor(step, span);
+            m_cells = CellsFor(m_spacing, span);
+            D3DCAPS9 caps = {};
+            while (m_cells > kMinCells && SUCCEEDED(m_dev->GetDeviceCaps(&caps)) &&
+                   (caps.MaxTextureWidth < m_cells || caps.MaxTextureHeight < m_cells))
+                m_cells /= 2;
+            m_heights.assign(m_cells * m_cells, std::numeric_limits<float>::quiet_NaN());
+            m_normals.assign(m_cells * m_cells, 0x00808080);
+            char every[64] = "";
+            if (m_spacing > step * 1.5f)
+                snprintf(every, sizeof(every), " (1 in %d of the vertices, %.3f apart)", static_cast<int>(m_spacing / step + 0.5f),
+                         step);
+            Log::Write("terrain normals: first terrain vertex buffer: pool %u, usage 0x%x, fvf 0x%x, stride %u, %u vertices; "
+                       "grid spacing %.3f world units%s (%u cells cover %.0f units, wrapping; map %.0f units across)",
+                       d.Pool, d.Usage, d.FVF, stride, count, m_spacing, every, m_cells, m_spacing * m_cells, span);
+            if (span > m_spacing * m_cells + m_spacing)
+                Log::Write("terrain normals: the map is wider than the grid; its far side shares cells with its near side "
+                           "(terrain lighting and hill shadows may be wrong there)");
+        }
+        int x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
+        unsigned offGrid = 0;
         for (UINT i = 0; i < count; ++i)
-            xs.push_back(world[i * 3]);
-        std::sort(xs.begin(), xs.end());
-        float step = 0;
-        for (size_t i = 1; i < xs.size(); ++i)
-            if (xs[i] - xs[i - 1] > 0.5f && (step == 0 || xs[i] - xs[i - 1] < step))
-                step = xs[i] - xs[i - 1];
-        if (step <= 0)
         {
-            vb->Release();
-            return;
+            float fx = world[i * 3] / m_spacing, fy = world[i * 3 + 1] / m_spacing;
+            int cx = static_cast<int>(std::floor(fx + 0.5f)), cy = static_cast<int>(std::floor(fy + 0.5f));
+            if (std::fabs(fx - cx) > 0.05f || std::fabs(fy - cy) > 0.05f)
+            {
+                // Between the grid's cells: a vertex the grid skips (it keeps every 2nd, 4th... at fine spacings), or
+                // off BtS's own vertex grid altogether (which shouldn't happen).
+                const float vx = world[i * 3] / m_vertexSpacing, vy = world[i * 3 + 1] / m_vertexSpacing;
+                if (std::fabs(vx - std::floor(vx + 0.5f)) > 0.05f || std::fabs(vy - std::floor(vy + 0.5f)) > 0.05f)
+                    ++offGrid;
+                continue;
+            }
+            Height(cx, cy) = world[i * 3 + 2];
+            m_minHeight = (std::min)(m_minHeight, world[i * 3 + 2]);
+            m_maxHeight = (std::max)(m_maxHeight, world[i * 3 + 2]);
+            x0 = (std::min)(x0, cx), y0 = (std::min)(y0, cy), x1 = (std::max)(x1, cx), y1 = (std::max)(y1, cy);
         }
-        m_vertexSpacing = step;
-        const float span = MapSpan(vs);
-        m_spacing = GridSpacingFor(step, span);
-        m_cells = CellsFor(m_spacing, span);
-        D3DCAPS9 caps = {};
-        while (m_cells > kMinCells && SUCCEEDED(m_dev->GetDeviceCaps(&caps)) &&
-               (caps.MaxTextureWidth < m_cells || caps.MaxTextureHeight < m_cells))
-            m_cells /= 2;
-        m_heights.assign(m_cells * m_cells, std::numeric_limits<float>::quiet_NaN());
-        m_normals.assign(m_cells * m_cells, 0x00808080);
-        char every[64] = "";
-        if (m_spacing > step * 1.5f)
-            snprintf(every, sizeof(every), " (1 in %d of the vertices, %.3f apart)", static_cast<int>(m_spacing / step + 0.5f),
-                     step);
-        Log::Write("terrain normals: first terrain vertex buffer: pool %u, usage 0x%x, fvf 0x%x, stride %u, %u vertices; "
-                   "grid spacing %.3f world units%s (%u cells cover %.0f units, wrapping; map %.0f units across)",
-                   d.Pool, d.Usage, d.FVF, stride, count, m_spacing, every, m_cells, m_spacing * m_cells, span);
-        if (span > m_spacing * m_cells + m_spacing)
-            Log::Write("terrain normals: the map is wider than the grid; its far side shares cells with its near side "
-                       "(terrain lighting and hill shadows may be wrong there)");
-    }
-    int x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
-    unsigned offGrid = 0;
-    for (UINT i = 0; i < count; ++i)
-    {
-        float fx = world[i * 3] / m_spacing, fy = world[i * 3 + 1] / m_spacing;
-        int cx = static_cast<int>(std::floor(fx + 0.5f)), cy = static_cast<int>(std::floor(fy + 0.5f));
-        if (std::fabs(fx - cx) > 0.05f || std::fabs(fy - cy) > 0.05f)
+        ++m_buffers;
+        m_vertices += count;
+        if (offGrid)
+            Log::Write("terrain normals: %u of %u vertices off the %.3f grid in buffer %u", offGrid, count, m_spacing, m_buffers);
+        if (x1 >= x0)
         {
-            // Between the grid's cells: a vertex the grid skips (it keeps every 2nd, 4th... at fine spacings), or
-            // off BtS's own vertex grid altogether (which shouldn't happen).
-            const float vx = world[i * 3] / m_vertexSpacing, vy = world[i * 3 + 1] / m_vertexSpacing;
-            if (std::fabs(vx - std::floor(vx + 0.5f)) > 0.05f || std::fabs(vy - std::floor(vy + 0.5f)) > 0.05f)
-                ++offGrid;
-            continue;
+            UpdateNormals(x0 - 1, y0 - 1, x1 + 1, y1 + 1);
+            m_heightsDirty = true;            // hill shadows: worked out again
+            m_heightsNew.Add(x0, y0, x1, y1);  // these heights uploaded
+            m_shoreNew.Add(x0, y0, x1, y1);    // and the shore worked out again around them
+            m_read.Add(x0, y0, x1, y1);
         }
-        Height(cx, cy) = world[i * 3 + 2];
-        m_minHeight = (std::min)(m_minHeight, world[i * 3 + 2]);
-        m_maxHeight = (std::max)(m_maxHeight, world[i * 3 + 2]);
-        x0 = (std::min)(x0, cx), y0 = (std::min)(y0, cy), x1 = (std::max)(x1, cx), y1 = (std::max)(y1, cy);
     }
-    ++m_buffers;
-    m_vertices += count;
-    if (offGrid)
-        Log::Write("terrain normals: %u of %u vertices off the %.3f grid in buffer %u", offGrid, count, m_spacing, m_buffers);
-    if (x1 >= x0)
-    {
-        UpdateNormals(x0 - 1, y0 - 1, x1 + 1, y1 + 1);
-        m_heightsDirty = true;            // hill shadows: worked out again
-        m_heightsNew.Add(x0, y0, x1, y1);  // these heights uploaded
-        m_shoreNew.Add(x0, y0, x1, y1);    // and the shore worked out again around them
-        m_read.Add(x0, y0, x1, y1);
-    }
+    if (m_fineOn && m_vertexSpacing > 0)
+        CaptureFine(world, count, m_done[vb][found]);
     vb->Release();
     m_readSeconds += Perf::Now() - readStart;
+}
+
+void TerrainNormals::CaptureFine(const std::vector<float>& world, UINT count, Place& place)
+{
+    if (!m_fine.Ready())
+    {
+        m_fine.Reset(m_vertexSpacing);
+        Log::Write("terrain normals: fine grid (TerrainShading fine): %d x %d cells at the vertices' %.3f world units "
+                   "(%.0f across, wrapping round the view), each normal a plane fitted through the terraces", FineNormals::kCells,
+                   FineNormals::kCells, m_vertexSpacing, m_vertexSpacing * FineNormals::kCells);
+    }
+    int x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
+    for (UINT i = 0; i < count; ++i)
+    {
+        const float fx = world[i * 3] / m_vertexSpacing, fy = world[i * 3 + 1] / m_vertexSpacing;
+        const int cx = static_cast<int>(std::floor(fx + 0.5f)), cy = static_cast<int>(std::floor(fy + 0.5f));
+        if (std::fabs(fx - cx) > 0.05f || std::fabs(fy - cy) > 0.05f)
+            continue;
+        m_fine.Set(cx, cy, world[i * 3 + 2]);
+        if (x1 < x0)
+            place.probeX = cx, place.probeY = cy;
+        x0 = (std::min)(x0, cx), y0 = (std::min)(y0, cy), x1 = (std::max)(x1, cx), y1 = (std::max)(y1, cy);
+    }
+    if (x1 < x0)
+        return;
+    place.fine = true;
+    // the texels these heights reach through the smoothing and the differences
+    m_fineNew.Add(x0 - FineNormals::kReach, y0 - FineNormals::kReach, x1 + FineNormals::kReach, y1 + FineNormals::kReach);
+}
+
+IDirect3DTexture9* TerrainNormals::FineTexture()
+{
+    if (!m_fineOn || !m_fine.Ready())
+        return nullptr;
+    const int cells = FineNormals::kCells;
+    if (!m_fineTex)
+    {
+        ULONG before = DeviceRefs(m_dev);
+        if (FAILED(m_dev->CreateTexture(cells, cells, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &m_fineTex, nullptr)))
+            return nullptr;
+        m_internalRefs += DeviceRefs(m_dev) - before;
+        m_fineNew = TerrainCells::Rect::Whole(cells);
+    }
+    if (m_fineNew.Empty())
+        return m_fineTex;
+    // Just the texels new terrain changed, worked out from the smoothed heights as they're written.
+    const double start = Perf::Now();
+    bool ok = true;
+    TerrainCells::ForEachPiece(m_fineNew, cells, [&](int gx0, int gy0, int gx1, int gy1, int tx, int ty) {
+        RECT rc = {tx, ty, tx + gx1 - gx0 + 1, ty + gy1 - gy0 + 1};
+        D3DLOCKED_RECT lr;
+        if (!ok || FAILED(m_fineTex->LockRect(0, &lr, &rc, 0)))
+        {
+            ok = false;
+            return;
+        }
+        for (int y = gy0; y <= gy1; ++y)
+        {
+            DWORD* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + (y - gy0) * lr.Pitch);
+            for (int x = gx0; x <= gx1; ++x)
+                row[x - gx0] = m_fine.TexelAt(x, y);  // for the part of the map the cell holds
+        }
+        m_fineTex->UnlockRect(0);
+        m_uploadBytes += static_cast<double>(gx1 - gx0 + 1) * (gy1 - gy0 + 1) * 4;
+    });
+    m_uploadSeconds += Perf::Now() - start;
+    if (ok)
+        m_fineNew = TerrainCells::Rect();
+    return m_fineTex;
 }
 
 template <class T, class Fill>
@@ -634,7 +720,8 @@ void TerrainNormals::ReleaseDefault()
 void TerrainNormals::ReleaseAll()
 {
     // No reference counting afterwards: this can be the device's last object.
-    IUnknown* objects[] = {m_tex, m_hillSurf, m_hillTex, m_hillState, m_heightTex, m_hillVs, m_hillPs, m_shoreTex};
+    IUnknown* objects[] = {m_tex, m_hillSurf, m_hillTex, m_hillState, m_heightTex, m_hillVs, m_hillPs, m_shoreTex,
+                           m_fineTex};
     for (IUnknown* o : objects)
         if (o)
             o->Release();
@@ -644,6 +731,7 @@ void TerrainNormals::ReleaseAll()
     m_hillState = nullptr;
     m_heightTex = nullptr;
     m_shoreTex = nullptr;  // (each made again, with all of its cells, on use)
+    m_fineTex = nullptr;
     m_hillVs = nullptr;
     m_hillPs = nullptr;
     m_hillReady = false;

@@ -204,6 +204,16 @@ struct Config
     UINT detailNormalsKey = '6';  // modifiers + key switches them on and off in game
     float detailNormalStrength = 1.0f;
     float detailBumpiness = 1.5f;
+    // [lighting] TerrainShading: how the terrain's slopes are shaded (with the lighting on; terrain_shadow.hlsl). 0
+    // baked: BtS's lightmap, turned with the sun by the terrain's normals (soft: about 18 world units a texel, so sharp
+    // crests come out darker or lighter than they face); 1 normals: from the normals and the sun alone; 2 mesh: as 1,
+    // the normals turned meshNormalStrength (0..1) of the way to each triangle's own slope where it differs by more
+    // than whole-number heights can put it out (Shader Model 3); 3 fine: as 1, the normals from a second grid at the
+    // vertices' spacing round the view, each a plane fitted through the terraces (fine_normals.h; Shader Model 3).
+    // TerrainShadingToggleKey steps through them in game.
+    int terrainShading = 0;
+    float meshNormalStrength = 1.0f;
+    UINT terrainShadingKey = VK_OEM_MINUS;
     bool blendTileClamp = true;  // read blend sheets inside each square's tile at every mip (Shader Model 3)
     // Models drawn with one of these textures (TextureList entries) show under the culture borders' tint, as the
     // ground does, rather than over it (BtS draws the borders first, then the models over them).
