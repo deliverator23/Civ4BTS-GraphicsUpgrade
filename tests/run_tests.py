@@ -1438,7 +1438,7 @@ def main():
     # 5 x 5 vertices read); the face's sample half way between cells -1 and 0 reads them bilinearly from 8-bit texels.
     fout = run([os.path.join(TEST, 'test_proxy.exe'), 'finenormals'])
     for line in fout.splitlines():
-        if line.startswith('FINENORMALS terraced'):
+        if line.startswith('FINENORMALS terraced') or line.startswith('FINENORMALS whole'):
             print('  ' + line)
     m = re.search(r'^FINENORMALS (tags=.*)$', fout, re.M)
     fn = {k: int(v) for k, v in (kv.split('=') for kv in m.group(1).split())} if m else {}
@@ -1448,6 +1448,9 @@ def main():
     check(fn.get('terraces') == 1 and fn.get('plane') == 1 and fn.get('edge') == 1 and fn.get('texel') == 1,
           "fine grid: whole-number terraces averaged out of a slope's normals, a plane kept exact, also at the edge "
           'of the read ground, texels with the tag in alpha')
+    check(fn.get('bulk') == 1,
+          "fine grid: the upload's fast path (separable filters where all 7 x 7 cells hold one part of the map) gives "
+          'the full fit\'s texels to within rounding, across holes, other blocks and the texture\'s edge')
     zr = {-2: 0, -1: 0, 0: 300, 1: 0, 2: 0}
     wr = {k: math.exp(-0.5 * k * k / 1.44) for k in range(-3, 4)}
 
@@ -1708,6 +1711,32 @@ def main():
           f"hills cast shadows: the ground behind a ridge is shaded ({h_on.get('hill')}), the sunny side isn't "
           f"({h_on.get('lit')})")
     check(no_hill is not None and abs(no_hill - 161) <= 2, f'HillShadows=0: no hill shadow ({no_hill})')
+
+    # The pass's shortcut (hill_tops.h): each block of cells' highest height, so the beams stop above the highest
+    # ground they can reach from the area in view. It changes nothing: the mask (traced) is the same to the byte as
+    # with [debug] HillShadowBounds=0, at the 45-degree sun and a low one.
+    tout = run([os.path.join(TEST, 'test_proxy.exe'), 'hilltops'])
+    m = re.search(r'^HILLTOPS (whole=.*)$', tout, re.M)
+    ht = {k: int(v) for k, v in (kv.split('=') for kv in m.group(1).split())} if m else {}
+    check(ht.get('whole') == 1 and ht.get('partial') == 1 and ht.get('highest') == 1,
+          "hill shadows' block tops: each the highest height within 2 cells of its block, worked out again only "
+          f'where heights change (across the wrap too), and the highest over a range of cells {ht}')
+    traced = '[debug]\nTraces=1\n[trace]\nAutoFrame=1\n'
+
+    def hill_mask(label, extra, sun_dir):
+        shadow_run(label, 1, 'ridge', traced + extra, sun=sun_dir)
+        tdir = os.path.join(TEST, f'shadow_ridge_{label}', 'out', 'test_proxy', 'traces')
+        path = os.path.join(tdir, os.listdir(tdir)[0], 'hill_shadows.bmp') if os.path.isdir(tdir) else ''
+        return open(path, 'rb').read() if os.path.exists(path) else b''
+
+    for sun_label, sun_dir in (('45', '-1,0,-1'), ('low', '-1,0.3,-0.35')):
+        fast = hill_mask(f'tops{sun_label}', '', sun_dir)
+        plain = hill_mask(f'tops{sun_label}0', 'HillShadowBounds=0\n', sun_dir)
+        # (the mask must show some shade, or the comparison says nothing: the alpha bytes of the 32-bit texels)
+        shaded = len(set(fast[54 + 3::4])) > 1 if len(fast) > 54 else False
+        check(fast and fast == plain and shaded,
+              f'hill shadow mask the same with and without the block tops, sun {sun_dir} ({len(fast)} bytes, '
+              f'{"same" if fast == plain else "different"}, {"shaded" if shaded else "no shade"})')
 
     # The hill shadow mask is made again only when the sun has moved enough to see (0.1 degrees), the darkness has
     # changed, or the view has. With the light cycle crawling (100000 s a cycle) that's hardly ever; racing (2 s a

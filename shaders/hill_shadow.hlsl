@@ -11,7 +11,8 @@
 
 sampler2D Heights : register(s0);  // world z per cell
 float4 f4Step : register(c0);  // xy = uv step towards the sun, z = the beam's rise per step (world units), w = steps
-float4 f4Shade : register(c1);  // x = softness, y = darkness, z = highest terrain (the beam can stop above it),
+float4 f4Shade : register(c1);  // x = softness, y = darkness, z = the highest ground any beam from this area can
+                                // reach (hill_tops.h; past it no step can rise above the beam, so it stops),
                                 // w = the softness added per step
 float4 f4Known : register(c2);  // x = below this, unknown terrain; y = heights above the beam ignored (small bumps)
 

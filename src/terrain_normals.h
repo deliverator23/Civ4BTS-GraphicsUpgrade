@@ -9,11 +9,13 @@
 // The heights also give hill shadows, worked out on the GPU when the sun, the darkness or the view has changed
 // enough to see (shaders\hill_shadow.hlsl) from a height
 // texture on the same grid, into a mask texture (a = shadow, rgb = the light factor 1 - darkness x shadow) that the
-// terrain, rivers and ground decals are darkened by. Needs Shader Model 3.
+// terrain, rivers and ground decals are darkened by; each beam stops above the highest ground it can reach, from
+// each block of cells' highest height (hill_tops.h). Needs Shader Model 3.
 #pragma once
 #include "common.h"
 #include "area_border_drape.h"
 #include "fine_normals.h"
+#include "hill_tops.h"
 #include "terrain_cells.h"
 #include "trace.h"
 
@@ -157,6 +159,7 @@ private:
     void FitDetailAxes(const BYTE* vertices, UINT count, UINT stride, const std::vector<float>& world);
     bool EnsureHillResources();
     bool EnsureHeightTexture();  // made and uploaded if the heights changed since
+    bool UpdateTops();           // the block tops worked out again where the height texture changed
 
     IDirect3DDevice9* m_dev;
     // vertex buffers already read (or not readable), with the places (mtxWorld's translation) they were read at, and
@@ -193,6 +196,10 @@ private:
     TerrainCells::Rect m_heightsNew;  // new heights here since the height texture was last uploaded
     unsigned m_cutVersion = 0;        // the canyons' cuts (RiverCutVersion) the height texture was uploaded with
     bool m_heightFilter = true;  // R32F can be filtered (bilinear), else point
+    // Each block of cells' highest height in the height texture (hill_tops.h), and the cells the height texture
+    // changed in since they were last worked out.
+    HillTops::Tops m_tops;
+    TerrainCells::Rect m_topsNew;
     IDirect3DTexture9* m_hillTex = nullptr;
     IDirect3DSurface9* m_hillSurf = nullptr;
     IDirect3DVertexShader9* m_hillVs = nullptr;

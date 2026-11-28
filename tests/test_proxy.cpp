@@ -49,6 +49,7 @@
 #include "../src/matrix.h"
 #include "../src/plot_stamps.h"
 #include "../src/fine_normals.h"
+#include "../src/hill_tops.h"
 #include "../src/hill_field.h"
 #include "../src/terrain_cells.h"
 #include "../src/terrain_patch.h"
@@ -5276,14 +5277,120 @@ static int FineNormalsTest()
     const float elen = std::sqrt(1 + (0.4f / 2.8f) * (0.4f / 2.8f));
     const bool edge = e.Normal(0, 0, en) && std::fabs(en[0] + 0.4f / 2.8f / elen) < 1e-4f && std::fabs(en[1]) < 1e-4f &&
                       !e.Normal(-1, 0, en);
-    printf("FINENORMALS tags=%d terraces=%d plane=%d held=%d overwritten=%d texel=%d edge=%d\n", tags, terraces, plane,
-           held, overwritten, texel, edge);
+    // the upload's fast path (TexelsAt) against the full fit (TexelAt), texel by texel over the whole texture: terraced
+    // hills over most of the first block, holes in it, a held cell of unknown height, and the next block to the west
+    // read over its eastern edge (so cells there hold another part of the map, and the texture's edge is crossed)
+    Grid f;
+    f.Reset(2.8f);
+    for (int y = 0; y < kCells - 30; ++y)
+        for (int x = 20; x < kCells; ++x)
+            if ((x * 7 + y * 13) % 4999 != 0 && !(x > 500 && x < 520 && y > 300 && y < 330))
+                f.Set(x, y, std::round(30.0f * std::sin(x * 0.05f) * std::cos(y * 0.037f) + 0.3f * x));
+    f.Set(600, 600, std::numeric_limits<float>::quiet_NaN());
+    for (int y = 100; y < 400; ++y)
+        for (int x = -60; x < 10; ++x)
+            f.Set(x, y, std::round(5.0f + 0.4f * x + 0.2f * y));
+    std::vector<uint32_t> slow(static_cast<size_t>(kCells) * kCells), fast(slow.size());
+    LARGE_INTEGER q0, q1, q2, qf;
+    QueryPerformanceFrequency(&qf);
+    QueryPerformanceCounter(&q0);
+    for (int y = 0; y < kCells; ++y)
+        for (int x = 0; x < kCells; ++x)
+            slow[static_cast<size_t>(y) * kCells + x] = f.TexelAt(x, y);
+    QueryPerformanceCounter(&q1);
+    f.TexelsAt(0, 0, kCells - 1, kCells - 1, fast.data(), kCells * sizeof(uint32_t));
+    QueryPerformanceCounter(&q2);
+    // ...and a piece away from the corner, as an upload of new terrain hands it over
+    std::vector<uint32_t> piece(37 * 50);
+    f.TexelsAt(980, 95, 980 + 36, 95 + 49, piece.data(), 37 * sizeof(uint32_t));
+    int differ = 0, worstChannel = 0, alphaDiffer = 0, pieceDiffer = 0;
+    for (size_t i = 0; i < slow.size(); ++i)
+    {
+        if (slow[i] == fast[i])
+            continue;
+        ++differ;
+        alphaDiffer += (slow[i] >> 24) != (fast[i] >> 24);
+        for (int s = 0; s < 24; s += 8)
+            worstChannel = (std::max)(worstChannel, std::abs(static_cast<int>((slow[i] >> s) & 255) -
+                                                             static_cast<int>((fast[i] >> s) & 255)));
+    }
+    for (int y = 0; y < 50; ++y)
+        for (int x = 0; x < 37; ++x)
+            pieceDiffer += piece[y * 37 + x] != fast[static_cast<size_t>(95 + y) * kCells + 980 + x];
+    const bool bulk = alphaDiffer == 0 && worstChannel <= 1 && differ < 1000 && pieceDiffer == 0;
+    const double slowMs = 1000.0 * (q1.QuadPart - q0.QuadPart) / qf.QuadPart;
+    const double fastMs = 1000.0 * (q2.QuadPart - q1.QuadPart) / qf.QuadPart;
+    printf("FINENORMALS tags=%d terraces=%d plane=%d held=%d overwritten=%d texel=%d edge=%d bulk=%d\n", tags, terraces,
+           plane, held, overwritten, texel, edge, bulk);
     printf("FINENORMALS terraced slope: worst normal error bare %.3f, plane fit %.4f\n", worstRaw, worstSmooth);
+    printf("FINENORMALS whole texture: full fit %.1f ms, upload's fast path %.1f ms (x%.1f); %d texels differ (worst "
+           "channel %d, alpha %d), piece %d\n", slowMs, fastMs, fastMs > 0 ? slowMs / fastMs : 0.0, differ,
+           worstChannel, alphaDiffer, pieceDiffer);
+    return 0;
+}
+
+// test_proxy hilltops: the hill shadows' block tops (hill_tops.h) against working them out cell by cell. Prints
+// "HILLTOPS name=0/1 ...".
+static int HillTopsTest()
+{
+    using namespace HillTops;
+    const int cells = 64, mask = cells - 1;
+    std::vector<float> h(cells * cells);
+    uint32_t seed = 12345;
+    auto rnd = [&] { return (seed = seed * 1664525u + 1013904223u) >> 8; };
+    for (float& v : h)
+        v = static_cast<float>(rnd() % 1000) - 500.0f;
+    auto at = [&](int x, int y) { return h[static_cast<size_t>(y) * cells + x]; };
+    // a block's top by brute force: every cell within kReach of it, wrapping
+    auto brute = [&](int bx, int by) {
+        float top = -1e30f;
+        for (int y = by * kBlock - kReach; y < (by + 1) * kBlock + kReach; ++y)
+            for (int x = bx * kBlock - kReach; x < (bx + 1) * kBlock + kReach; ++x)
+                top = (std::max)(top, at(x & mask, y & mask));
+        return top;
+    };
+    Tops t;
+    t.Reset(cells);
+    const TerrainCells::Rect all = t.Update(TerrainCells::Rect::Whole(cells), at);
+    auto matches = [&] {
+        for (int by = 0; by < t.Blocks(); ++by)
+            for (int bx = 0; bx < t.Blocks(); ++bx)
+                if (t.Top(bx, by) != brute(bx, by))
+                    return false;
+        return true;
+    };
+    const bool whole = t.Blocks() == cells / kBlock && all.x1 - all.x0 + 1 == t.Blocks() && matches();
+    // new heights over the grid's wrap (cells 61..66 = 61..63 and 0..2 across, 30..33 down): all lowered (so the
+    // blocks' old highest go) but one, a new highest: only the blocks they reach worked out again, and all right
+    for (int y = 30; y <= 33; ++y)
+        for (int x = 61; x <= 66; ++x)
+            h[static_cast<size_t>(y) * cells + (x & mask)] = -600.0f;
+    h[31 * cells + 1] = 900.0f;
+    TerrainCells::Rect r;
+    r.Add(61, 30, 66, 33);
+    const TerrainCells::Rect changed = t.Update(r, at);
+    // reach: cells 59..68 -> blocks 7..8 across, 28..35 -> blocks 3..4 down
+    const bool partial = changed.x0 == 7 && changed.x1 == 8 && changed.y0 == 3 && changed.y1 == 4 && matches() &&
+                         t.Top(0, 3) == 900.0f;
+    // the highest over a range of cells, wrapping: every block that holds one of them
+    bool highest = true;
+    const int ranges[4][4] = {{0, 0, 7, 7}, {-3, 5, 2, 20}, {60, 60, 70, 70}, {-100, -100, 100, 100}};
+    for (const auto& q : ranges)
+    {
+        float want = -1e30f;
+        for (int by = FloorDiv(q[1], kBlock); by <= FloorDiv(q[3], kBlock); ++by)
+            for (int bx = FloorDiv(q[0], kBlock); bx <= FloorDiv(q[2], kBlock); ++bx)
+                want = (std::max)(want, brute(bx & (t.Blocks() - 1), by & (t.Blocks() - 1)));
+        highest = highest && t.Highest(q[0], q[1], q[2], q[3]) == want;
+    }
+    printf("HILLTOPS whole=%d partial=%d highest=%d\n", whole, partial, highest);
     return 0;
 }
 
 int wmain(int argc, wchar_t** argv)
 {
+    if (argc > 1 && wcscmp(argv[1], L"hilltops") == 0)
+        return HillTopsTest();
     if (argc > 2 && wcscmp(argv[1], L"exelayout") == 0)
         return ExeLayoutTest(argv[2], argc > 3 && wcscmp(argv[3], L"steam") == 0);
     if (argc > 1 && wcscmp(argv[1], L"plotstamps") == 0)

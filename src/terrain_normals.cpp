@@ -203,12 +203,8 @@ IDirect3DTexture9* TerrainNormals::FineTexture()
             ok = false;
             return;
         }
-        for (int y = gy0; y <= gy1; ++y)
-        {
-            DWORD* row = reinterpret_cast<DWORD*>(static_cast<BYTE*>(lr.pBits) + (y - gy0) * lr.Pitch);
-            for (int x = gx0; x <= gx1; ++x)
-                row[x - gx0] = m_fine.TexelAt(x, y);  // for the part of the map the cell holds
-        }
+        // for the part of the map each cell holds
+        m_fine.TexelsAt(tx, ty, tx + gx1 - gx0, ty + gy1 - gy0, static_cast<uint32_t*>(lr.pBits), lr.Pitch);
         m_fineTex->UnlockRect(0);
         m_uploadBytes += static_cast<double>(gx1 - gx0 + 1) * (gy1 - gy0 + 1) * 4;
     });
@@ -429,6 +425,8 @@ bool TerrainNormals::EnsureHeightTexture()
         m_heightsNew = TerrainCells::Rect::Whole(m_cells);
     }
     const float span = m_spacing * m_cells;
+    if (!m_heights.empty())
+        m_topsNew.Add(m_heightsNew);  // the hill shadows' block tops follow the texture (UpdateTops)
     if (!m_heightsNew.Empty() && !m_heights.empty() && Upload<float>(m_heightTex, m_heightsNew, [&](int x, int y) {
             const float v = Height(x, y);
             if (std::isnan(v))
@@ -439,6 +437,35 @@ bool TerrainNormals::EnsureHeightTexture()
             return v + RiverCutAt(wx < span * 0.5f ? wx : wx - span, wy < span * 0.5f ? wy : wy - span);
         }))
         m_heightsNew = TerrainCells::Rect();
+    return true;
+}
+
+bool TerrainNormals::UpdateTops()
+{
+    if (!g_config.hillShadowBounds || !m_heightTex)
+        return false;
+    const int cells = static_cast<int>(m_cells);
+    if (!m_tops.Ready() || m_tops.Blocks() * HillTops::kBlock != cells)
+    {
+        m_tops.Reset(cells);
+        m_topsNew = TerrainCells::Rect::Whole(cells);
+    }
+    if (m_topsNew.Empty())
+        return true;
+    // From the texture's own copy (a managed texture keeps one in memory: no wait for the card), so the tops are of
+    // exactly what the pass samples, the canyons' cuts added back included.
+    const double start = Perf::Now();
+    D3DLOCKED_RECT lr;
+    if (FAILED(m_heightTex->LockRect(0, &lr, nullptr, D3DLOCK_READONLY)))
+        return false;
+    const BYTE* bits = static_cast<const BYTE*>(lr.pBits);
+    const INT pitch = lr.Pitch;
+    m_tops.Update(m_topsNew, [&](int x, int y) {
+        return reinterpret_cast<const float*>(bits + static_cast<size_t>(y) * pitch)[x];
+    });
+    m_heightTex->UnlockRect(0);
+    m_topsNew = TerrainCells::Rect();
+    m_uploadSeconds += Perf::Now() - start;
     return true;
 }
 
@@ -580,9 +607,27 @@ bool TerrainNormals::UpdateHills(const float* sunDirection, float darkness, cons
         step[0] = 0.5f * tx / hor / m_cells, step[1] = 0.5f * ty / hor / m_cells, step[2] = rise;
         step[3] = (std::min)(192.0f, std::ceil((m_maxHeight - m_minHeight) / rise) + 1);
     }
+    // The beam stops above the highest terrain read; with the block tops (hill_tops.h), above the highest ground any
+    // beam from the area can reach (the area in cells, x = world / spacing, stretched towards the sun by half a cell a
+    // step, and a cell more each way), if that's lower: past it no step can rise above the beam, so the mask is the
+    // same. kMargin keeps a float's rounding on the safe side: heights apart by less than it can't be told anyway.
+    const bool tops = UpdateTops();
+    const float kMargin = 0.01f;
+    float highest = m_maxHeight;
+    if (tops && step[3] > 0)
+    {
+        const float reach = 0.5f * step[3], dx = tx / hor * reach, dy = ty / hor * reach;
+        const float lo[2] = {(region[0] - region[2]) / m_spacing + (std::min)(0.0f, dx),
+                             (region[1] - region[2]) / m_spacing + (std::min)(0.0f, dy)};
+        const float hi[2] = {(region[0] + region[2]) / m_spacing + (std::max)(0.0f, dx),
+                             (region[1] + region[2]) / m_spacing + (std::max)(0.0f, dy)};
+        const float reached = m_tops.Highest(static_cast<int>(std::floor(lo[0])) - 1, static_cast<int>(std::floor(lo[1])) - 1,
+                                             static_cast<int>(std::ceil(hi[0])) + 1, static_cast<int>(std::ceil(hi[1])) + 1);
+        highest = (std::min)(m_maxHeight, reached + kMargin);
+    }
     // Soft edges: HillShadowSoftness at the foot of the slope, widening by 3% of the distance from it (a sun's
     // penumbra), so long shadows fade out at their tips and small bumps only cast faint shade.
-    const float shade[4] = {(std::max)(0.01f, g_config.hillShadowSoftness), darkness, m_maxHeight, 0.015f * m_spacing};
+    const float shade[4] = {(std::max)(0.01f, g_config.hillShadowSoftness), darkness, highest, 0.015f * m_spacing};
     const float known[4] = {m_minHeight - 1.0f, 2.0f, 0, 0};
 
     SavedTarget saved;

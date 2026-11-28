@@ -19,6 +19,7 @@
 // Pure logic here (no Direct3D), so the test harness can run it; terrain_normals.cpp reads the vertices into it.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -96,12 +97,7 @@ public:
             b = xz / xx;
         else if (yy > 1e-9)
             c = yz / yy;
-        n[0] = static_cast<float>(-b / m_spacing);
-        n[1] = static_cast<float>(-c / m_spacing);
-        n[2] = 1.0f;
-        const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-        for (int k = 0; k < 3; ++k)
-            n[k] /= len;
+        FromSlope(b, c, n);
         return true;
     }
     // The texel (A8R8G8B8): rgb = normal x 0.5 + 0.5, a = the tag; 0 where the cell isn't held.
@@ -110,13 +106,95 @@ public:
         float n[3];
         if (!Normal(cx, cy, n))
             return 0x00808080u;
-        uint32_t c[3];
-        for (int k = 0; k < 3; ++k)
+        return Pack(n, Tag(cx, cy));
+    }
+    // TexelAt for every texture position in x0..x1, y0..y1 (inside 0..kCells-1, not wrapping), into rows `pitch`
+    // bytes apart: what the upload uses. The same texels, worked out faster: where all 7 x 7 cells round one hold
+    // the same part of the map (most of them), the weights are symmetric and complete, so the fit's sums of dx, dy
+    // and dx dy are 0, the heights' own level drops out, and the slopes are two separable filters: along x the
+    // weights times dx, along y the weights, and the other way round, each over the full weights' sum of dx^2.
+    // Elsewhere (the edge of the ground read, cells overwritten by another part of the map, the texture's edge,
+    // where the neighbours lie in another block) the full fit, as TexelAt.
+    void TexelsAt(int x0, int y0, int x1, int y1, uint32_t* out, size_t pitch) const
+    {
+        const int r = kSmoothRadius, taps = 2 * r + 1, width = x1 - x0 + 1, kBand = 64;
+        static const double* weights = Weights();
+        double w[taps], wd[taps], sw = 0, swdd = 0;  // the weights, and times the distance
+        for (int k = 0; k < taps; ++k)
+            w[k] = weights[k], wd[k] = weights[k] * (k - r), sw += w[k], swdd += w[k] * (k - r) * (k - r);
+        const double perFull = 1.0 / (sw * swdd);  // over the fit's sum of k dx^2 (and of k dy^2), every cell held
+        // Per row of the band and column: the row's 7 heights times the weights, and times dx; whether its 7 cells
+        // share the middle one's tag (and it isn't 0, and they don't cross the texture's edge): 0 if so.
+        std::vector<double> across, slopeX, bx(width), cy(width);
+        std::vector<uint8_t> rowTag, apart(width);
+        const int i0 = (std::max)(x0, r) - x0, i1 = (std::min)(x1, kCells - 1 - r) - x0;  // columns not crossing it
+        for (int b0 = y0; b0 <= y1; b0 += kBand)
         {
-            const float v = (n[k] * 0.5f + 0.5f) * 255.0f + 0.5f;
-            c[k] = static_cast<uint32_t>(v < 0 ? 0 : v > 255 ? 255 : v);
+            const int b1 = (std::min)(y1, b0 + kBand - 1), rows = b1 - b0 + 1 + 2 * r;
+            across.assign(static_cast<size_t>(width) * rows, 0.0);
+            slopeX.assign(across.size(), 0.0);
+            rowTag.assign(across.size(), 1);
+            for (int j = 0; j < rows; ++j)
+            {
+                const int y = b0 - r + j;
+                if (y < 0 || y >= kCells)
+                    continue;
+                const float* h = &m_heights[static_cast<size_t>(y) * kCells];
+                const uint8_t* t = &m_tags[static_cast<size_t>(y) * kCells];
+                double* s = &across[static_cast<size_t>(j) * width];
+                double* d = &slopeX[static_cast<size_t>(j) * width];
+                uint8_t* a = &rowTag[static_cast<size_t>(j) * width];
+                for (int i = i0; i <= i1; ++i)
+                {
+                    const int x = x0 + i - r;  // the row's first cell
+                    int diff = t[x + r] == 0;
+                    double ss = 0, dd = 0;
+                    for (int k = 0; k < taps; ++k)
+                    {
+                        diff |= t[x + k] ^ t[x + r];
+                        ss += w[k] * h[x + k];
+                        dd += wd[k] * h[x + k];
+                    }
+                    s[i] = ss, d[i] = dd, a[i] = diff != 0;
+                }
+            }
+            for (int y = b0; y <= b1; ++y)
+            {
+                // down: the rows' sums times the weights (x slope), and times dy (y slope); apart unless all 7 rows'
+                // cells share the middle cell's tag (rows past the texture's edge stay apart)
+                std::fill(bx.begin(), bx.end(), 0.0);
+                std::fill(cy.begin(), cy.end(), 0.0);
+                const uint8_t* t = &m_tags[static_cast<size_t>(y) * kCells + x0];
+                for (int i = 0; i < width; ++i)
+                    apart[i] = y < r || y >= kCells - r;
+                for (int k = 0; k < taps; ++k)
+                {
+                    const size_t q = static_cast<size_t>(y - b0 + k) * width;
+                    const double *s = &across[q], *d = &slopeX[q];
+                    const uint8_t* a = &rowTag[q];
+                    const uint8_t* tk = &m_tags[static_cast<size_t>((std::max)(0, (std::min)(kCells - 1, y - r + k))) * kCells + x0];
+                    for (int i = 0; i < width; ++i)
+                    {
+                        apart[i] |= a[i] | (tk[i] != t[i]);
+                        bx[i] += w[k] * d[i];
+                        cy[i] += wd[k] * s[i];
+                    }
+                }
+                uint32_t* row = reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(out) + (y - y0) * pitch);
+                for (int i = 0; i < width; ++i)
+                {
+                    const double b = bx[i] * perFull, c = cy[i] * perFull;
+                    if (!apart[i] && std::isfinite(b) && std::isfinite(c))  // (a held cell of unknown height: full fit)
+                    {
+                        float n[3];
+                        FromSlope(b, c, n);
+                        row[i] = Pack(n, t[i]);
+                    }
+                    else
+                        row[i] = TexelAt(x0 + i, y);
+                }
+            }
         }
-        return (static_cast<uint32_t>(Tag(cx, cy)) << 24) | (c[0] << 16) | (c[1] << 8) | c[2];
     }
     // The texel at texture position (x, y) (0..kCells-1), for whatever part of the map that cell holds now: its tag
     // gives the block (to 16 x 8 blocks, as far as anything here can tell them apart), so its neighbours are read in
@@ -135,6 +213,26 @@ private:
     std::vector<float> m_heights;
     std::vector<uint8_t> m_tags;
 
+    // The unit normal of the slope b (height per cell along x), c (along y).
+    void FromSlope(double b, double c, float n[3]) const
+    {
+        n[0] = static_cast<float>(-b / m_spacing);
+        n[1] = static_cast<float>(-c / m_spacing);
+        n[2] = 1.0f;
+        const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        for (int k = 0; k < 3; ++k)
+            n[k] /= len;
+    }
+    static uint32_t Pack(const float n[3], uint8_t tag)
+    {
+        uint32_t c[3];
+        for (int k = 0; k < 3; ++k)
+        {
+            const float v = (n[k] * 0.5f + 0.5f) * 255.0f + 0.5f;
+            c[k] = static_cast<uint32_t>(v < 0 ? 0 : v > 255 ? 255 : v);
+        }
+        return (static_cast<uint32_t>(tag) << 24) | (c[0] << 16) | (c[1] << 8) | c[2];
+    }
     static const double* Weights()
     {
         static double w[2 * kSmoothRadius + 1];

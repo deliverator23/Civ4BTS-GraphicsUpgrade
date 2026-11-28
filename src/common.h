@@ -35,6 +35,9 @@ struct Config
     std::wstring games = L"bts";  // game ids the effects run in ("bts", "col", exe name without .exe, or "*")
     bool dumpShaders = false;   // debug: save every shader the game creates
     bool tracesEnabled = false; // debug: frame traces (hotkey, trigger file, AutoFrame)
+    // debug, [debug] HillShadowBounds=0: the hill shadow pass without its block tops (hill_tops.h), for comparing
+    // masks; they're the same either way
+    bool hillShadowBounds = true;
     // Debug, [debug] TerrainDebug: BtS's terrain layers drawn opaque (1), as a flat colour each (2), or as a flat colour
     // each with its blend sheet's alpha as BtS reads it (3) or as our terrain shader does (4: BlendTileClamp). With 2-4
     // nothing else in the 3D scene is drawn and the frame is cleared to magenta, so a gap between squares shows
