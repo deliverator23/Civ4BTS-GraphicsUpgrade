@@ -163,7 +163,7 @@ def game_files():
 # what it asks for. Merged key by key: Windows reads only the first copy of a section.
 BASELINE = {'water': {'Enabled': '0', 'GlintFollowsSun': '0', 'Caustics': '0', 'WaveShading': '0'},
             'reflection': {'Enabled': '0'}, 'shadows': {'Enabled': '0'},
-            'lighting': {'Enabled': '0', 'LightCycleOn': '0'}}
+            'lighting': {'Enabled': '0', 'LightCycleOn': '0', 'TerrainShading': 'baked'}}
 
 
 def with_baseline(text):
@@ -479,6 +479,8 @@ def main():
           'a plot that joins or leaves a set changes only the four squares round it; a new map is placed again')
     check(js.get('deterministic') == 1, 'the same plots give the same tiles (in any order); other plots, others')
     check(js.get('wrap') == 1, 'a map that wraps: a piece across the seam, and squares 0 and W the same')
+    check(js.get('cover') == 1, "JigsawPiecesNPaint's coverage map: the field sampled k times a plot, 0 where flat, solid "
+          "from Paint levels up, smooth between; across a wrapping map's seam, and only on a map that doesn't wrap")
     check(js.get('hooked') == 1 and js.get('siterefused') == 1,
           'the base stamp hooked with a JMP over SUB ESP,0x10; CMP EDI,1 (only over those bytes)')
     check(js.get('hugecut', 0) > 0 and js.get('fitms', 9999) + js.get('cutms', 9999) < 4000,
@@ -1478,6 +1480,12 @@ def main():
     check(abs(rf.get('side', 0) - expect_fine) <= 3 and abs(expect_fine - rn.get('side', 0)) > 5 and rf['released'],
           f"TerrainShading=fine on the ridge's face: the fine grid's smoothed normals (blue {rf.get('side')}, expected "
           f"{expect_fine}; normals {rn.get('side')}, mesh {rm.get('side')})")
+    # the default (the tests' baseline sets baked; empty = not set): fine, and the shipped INI says so
+    rd, rdlog = shadow_run('shading_default', 0, 'ridge', baked + 'MatchShadowDirection=0\nTerrainShading=\n')
+    check(rd.get('side') == rf.get('side') and re.search(r'terrain shading: fine .*from start', rdlog) and
+          'should be baked' not in rdlog and re.search(r'^TerrainShading=fine\s*$', shipped, re.M),
+          f"TerrainShading by default: fine (blue {rd.get('side')} on the ridge's face, as fine {rf.get('side')}); the "
+          f"shipped INI sets fine")
 
     # Detail normals ([textures] DetailNormals): the detail texture's directions on the ground are read from the
     # terrain's TEXCOORD1 (here u = (x + 500) / 1000, v = 1 - (y + 500) / 1000). A flat detail texture adds no bumps

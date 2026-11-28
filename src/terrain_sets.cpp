@@ -335,7 +335,20 @@ struct JigsawRun
     Jigsaw::Field field;
     int base = Jigsaw::kKeep;
     std::string name;  // "JigsawPieces1"...
+    float paint = 0;   // JigsawPiecesNPaint in pixel values (levels x 256); 0 not painted
+    int channel = -1;  // its channel of the coverage map, or -1
 };
+// [terrain tiles] JigsawPiecesNPaint: the painted sets' coverage (JigsawCover), made again when a field changes.
+struct JigsawCoverData
+{
+    std::vector<uint8_t> rgba;
+    std::vector<float> scratch;
+    std::vector<JigsawCoverSheet> sheets;
+    int width = 0, height = 0, k = 0;
+    bool wrapX = false, wrapY = false, stale = true;
+    unsigned version = 0;
+    float toPlot[3] = {};
+} g_cover;
 std::vector<JigsawRun> g_jigsaws;  // the sets that run
 std::vector<int> g_jigsawOf;       // by TerrainTypes: the set (in g_jigsaws) its plots are in, or -1
 HillField::Map g_jigsawLand;       // the map's land plots as read (in .hills)
@@ -373,6 +386,80 @@ bool ReadPiecesFile(const std::wstring& folder, const std::string& file, std::ve
     const bool full = (path.size() > 1 && path[1] == L':') || path.rfind(L"\\\\", 0) == 0;
     from = path;
     return full ? ReadFileBytes(path, out) : ReadAsset(path, out, from);
+}
+
+// [terrain tiles] JigsawPiecesNPaint: a set's terrains' blend and grid sheets, by which the renderer knows their layer's
+// draws (Shadows::CoverFor), with the set's channel of the coverage map. A sheet another terrain shares can't be told
+// from that one's, so it isn't painted. The first 4 painted sets have a channel each.
+void JigsawPaintSheets(JigsawRun& run, float paint, const std::vector<int>& terrains, int count)
+{
+    const char* set = run.name.c_str();
+    int channel = 0;
+    for (const JigsawRun& j : g_jigsaws)
+        channel += j.channel >= 0 ? 1 : 0;
+    if (channel >= 4)
+    {
+        Log::Write("terrain tiles: %s: not painted: only the first 4 painted sets can be", set);
+        return;
+    }
+    if (!g_dll.artDefineTag || !g_dll.artFileMgr || !g_dll.terrainArt || !g_dll.baseTexture || !g_dll.gridTexture)
+    {
+        Log::Write("terrain tiles: %s: not painted: the game DLL lacks the terrain art exports", set);
+        return;
+    }
+    void* gc = g_dll.getInstance();
+    auto artOf = [&](int t) {
+        const char* tag = g_dll.artDefineTag(g_dll.terrainInfo(gc, nullptr, t), nullptr);
+        return tag ? g_dll.terrainArt(g_dll.artFileMgr(), nullptr, tag) : nullptr;
+    };
+    auto same = [](std::string a, std::string b) {
+        for (std::string* s : {&a, &b})
+            for (char& c : *s)
+                c = c == '\\' ? '/' : static_cast<char>(tolower(static_cast<unsigned char>(c)));
+        return a == b;
+    };
+    auto typeOf = [&](int t) {
+        const char* name = g_dll.type(g_dll.terrainInfo(gc, nullptr, t), nullptr);
+        return name ? name : "?";
+    };
+    std::vector<JigsawCoverSheet> sheets;
+    std::string painted;
+    for (int t : terrains)
+    {
+        void* art = artOf(t);
+        const char* base = art ? g_dll.baseTexture(art, nullptr) : nullptr;
+        const char* grid = art ? g_dll.gridTexture(art, nullptr) : nullptr;
+        if (!base || !*base)
+        {
+            Log::Write("terrain tiles: %s: %s not painted: it has no blend sheet", set, typeOf(t));
+            continue;
+        }
+        int shared = -1;
+        for (int other = 0; other < count && shared < 0; ++other)
+        {
+            void* otherArt = other == t ? nullptr : artOf(other);
+            const char* otherBase = otherArt ? g_dll.baseTexture(otherArt, nullptr) : nullptr;
+            if (otherBase && same(base, otherBase) && std::find(terrains.begin(), terrains.end(), other) == terrains.end())
+                shared = other;
+        }
+        if (shared >= 0)
+        {
+            Log::Write("terrain tiles: %s: %s not painted: it shares its blend sheet %s with %s, so its layer can't be "
+                       "told from that one's; it needs a sheet of its own", set, typeOf(t), base, typeOf(shared));
+            continue;
+        }
+        sheets.push_back({std::wstring(base, base + strlen(base)), channel});
+        if (grid && *grid)
+            sheets.push_back({std::wstring(grid, grid + strlen(grid)), channel});
+        painted += (painted.empty() ? "" : ", ") + std::string(typeOf(t));
+    }
+    if (sheets.empty())
+        return;
+    run.paint = paint * Jigsaw::kValuePerLevel;
+    run.channel = channel;
+    g_cover.sheets.insert(g_cover.sheets.end(), sheets.begin(), sheets.end());
+    Log::Write("terrain tiles: %s: %s painted where the pieces rise (solid from %.2f levels up)", set, painted.c_str(),
+               paint);
 }
 
 // Every set's terrains and pieces, once; false if none can run (each one's trouble logged).
@@ -483,10 +570,13 @@ bool JigsawsReady()
                    left ? (", " + std::to_string(left) + " left out").c_str() : "", height,
                    cfg.hasHeight ? "the INI's" : xml.hasHeight ? "pieces.xml's" : "default",
                    kBases[(std::min)(2, (std::max)(0, cfg.base))]);
+        if (cfg.paint > 0)
+            JigsawPaintSheets(run, cfg.paint, terrains, count);
         for (int t : terrains)
             g_jigsawOf[t] = static_cast<int>(g_jigsaws.size());
         g_jigsaws.push_back(std::move(run));
     }
+    g_cover.stale = true;
     return !g_jigsaws.empty();
 }
 
@@ -522,6 +612,8 @@ void JigsawSync()
     for (size_t s = 0; s < g_jigsaws.size(); ++s)
     {
         const int how = g_jigsaws[s].field.Update(sets[s]);
+        if (how && g_jigsaws[s].channel >= 0)
+            g_cover.stale = true;
         if (how == 2)
         {
             ++g_jigsawFits;
@@ -2200,6 +2292,62 @@ bool MixedCoastPlots(MixedCoastMap& out)
 std::vector<MixedCoastSheet> MixedCoastSheets()
 {
     return g_mix.on ? g_mix.sheets : std::vector<MixedCoastSheet>();
+}
+
+bool JigsawCover(JigsawCoverMap& out)
+{
+    if (g_cover.sheets.empty() || g_jigsaws.empty() || !g_jigsaws[0].field.Built())
+        return false;
+    if (g_cover.stale)
+    {
+        g_cover.stale = false;
+        const Jigsaw::Map& m = g_jigsaws[0].field.MapNow();
+        if (m.width <= 0 || m.height <= 0)
+            return false;
+        // k texels a plot each way, at most 4096 across or down
+        const int k = (std::max)(1, (std::min)(16, 4096 / (std::max)(m.width, m.height)));
+        const size_t texels = static_cast<size_t>(m.width) * k * m.height * k;
+        g_cover.rgba.assign(texels * 4, 0);
+        for (const JigsawRun& j : g_jigsaws)
+        {
+            if (j.channel < 0 || !j.field.Built())
+                continue;
+            g_cover.scratch.assign(texels, 0.0f);
+            j.field.Coverage(k, j.paint, g_cover.scratch);
+            for (size_t i = 0; i < texels; ++i)
+                g_cover.rgba[i * 4 + j.channel] = static_cast<uint8_t>(g_cover.scratch[i] * 255.0f + 0.5f);
+        }
+        g_cover.scratch.clear();
+        g_cover.scratch.shrink_to_fit();
+        g_cover.width = m.width;
+        g_cover.height = m.height;
+        g_cover.k = k;
+        g_cover.wrapX = m.wrapX;
+        g_cover.wrapY = m.wrapY;
+        const float plot = g_dll.defineFloat ? g_dll.defineFloat(g_dll.getInstance(), nullptr, "PLOT_SIZE") : 180.0f;
+        g_cover.toPlot[0] = 1.0f / plot;
+        g_cover.toPlot[1] = m.width * 0.5f - 0.5f;  // plot centres evenly spaced round the middle of the map
+        g_cover.toPlot[2] = m.height * 0.5f - 0.5f;
+        if (!g_cover.version)
+            Log::Write("terrain tiles: jigsaw paint: a %dx%d coverage map (%d texels a plot)", m.width * k, m.height * k, k);
+        ++g_cover.version;
+    }
+    if (g_cover.rgba.empty())
+        return false;
+    out.rgba = g_cover.rgba.data();
+    out.width = g_cover.width;
+    out.height = g_cover.height;
+    out.k = g_cover.k;
+    out.wrapX = g_cover.wrapX;
+    out.wrapY = g_cover.wrapY;
+    out.version = g_cover.version;
+    memcpy(out.toPlot, g_cover.toPlot, sizeof(out.toPlot));
+    return true;
+}
+
+std::vector<JigsawCoverSheet> JigsawCoverSheets()
+{
+    return g_cover.sheets;
 }
 
 bool PlotStampsCells(PlotStampsMap& out)

@@ -130,6 +130,13 @@ float4 f4StampToPlot : register(c29);  // as f4MixToPlot; w = how much of the de
 float4 f4StampSize : register(c30);    // as f4MixSize
 float4 f4StampLayer : register(c31);   // x = this layer's number, y = 1: paint over its blend, z = 1: multiply by the light
 
+// [terrain tiles] JigsawPiecesNPaint: a jigsaw set's terrain drawn solid where its pieces rise, so a dune's slopes show
+// that terrain and not the blend of the terrains round it (whose sheet covers only part of a square near its corners).
+// s12: how much the set covers the ground, a channel a painted set; this layer's alpha is at least that much.
+sampler2D JigsawCover : register(s12);
+float4 f4Cover : register(c33);     // the channel of s12 that is this layer's set (all 0: not painted)
+float4 f4CoverMap : register(c34);  // world xy -> s12's uv: xy = scale, zw = offset
+
 // Corner plot i's painting added in: j, the plot on the map (off it, s10's border says no stamp); p, plot coordinates;
 // the derivatives of the atlas's coordinates.
 void StampCorner(float2 i, float2 j, float2 p, float2 dx, float2 dy, inout float4 sum, inout float rest,
@@ -248,9 +255,25 @@ float4 PSMain(float2 base : TEXCOORD0, float2 fow : TEXCOORD1, float2 lightmap :
     float2 worldXY = world.xy;
 #ifdef SM3
     float2 sheetUV = SheetCoords(base, baseAt);
-    float4 b = tex2Dgrad(TerrainBase, sheetUV, ddx(base), ddy(base));
+    float2 baseDx = ddx(base), baseDy = ddy(base);
+    float4 b = tex2Dgrad(TerrainBase, sheetUV, baseDx, baseDy);
     if (f4Mix.w > 0)
         b.a *= MixWeight(worldXY, worldAt);
+    if (dot(f4Cover, 1) > 0)
+    {
+        float cover = dot(tex2Dlod(JigsawCover, float4(worldXY * f4CoverMap.xy + f4CoverMap.zw, 0, 0)), f4Cover);
+        if (cover > b.a)
+        {
+            // Drawn more solidly than the sheet says: the extra from the sheet's first opaque tile (cell 14, BtS's
+            // TextureBlend15 first entry), at the same place in it, since a sheet's colour where its alpha is 0 can be
+            // anything (black in some, and in a mip chain filtered with the alpha).
+            float2 tiles = float2(4, f4Sheet.y > 0 ? max(f4Sheet.y / max(f4Sheet.x * 0.25, 1), 1) : 8);
+            float2 local = sheetUV * tiles - floor(baseAt * tiles);
+            float3 solid = tex2Dgrad(TerrainBase, (float2(2, 3) + local) / tiles, baseDx, baseDy).rgb;
+            b.rgb = (b.rgb * b.a + solid * (cover - b.a)) / cover;
+            b.a = cover;
+        }
+    }
     float2 stampP = worldXY * f4StampToPlot.x;
     float2 stampDx = ddx(stampP), stampDy = ddy(stampP);
     float painted = 0;

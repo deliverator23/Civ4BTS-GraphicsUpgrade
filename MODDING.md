@@ -256,6 +256,11 @@ JigsawPieces1Floor=water
   on) or `land`.
 - `Height`: grid units per height level of the pieces (the game's heights are 0 to 255); default from the folder's
   `pieces.xml`, else 1.
+- `Paint`: the terrain is drawn solid where the pieces rise, fully from this many of the pieces' height levels up
+  (default 2; `0` off). Without it a piece's slopes show whatever blend the game paints there. A square is painted
+  only near the corners that are that terrain, so a lone plot's dune would mostly show the terrain around it. It needs
+  GraphicsUpgrade's terrain shader (the lighting or the shadows on), and the terrain needs a blend sheet of its own.
+  Only the first 4 sets can be painted.
 - The folder holds `pieces.xml` and the pieces:
 
 ```xml

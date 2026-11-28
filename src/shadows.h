@@ -109,6 +109,9 @@ public:
         m_stampSheetOf.erase(texture);
         for (auto& s : m_stampSheets)
             s.match.Forget(texture);
+        m_coverSheetOf.erase(texture);
+        for (auto& s : m_coverSheets)
+            s.match.Forget(texture);
     }
     // A fixed-function mesh at the last blob shadow: part of that unit (weapons, shields)? light: the game's colours on
     // it (Lighting::GameLight), or null. BtS draws the land before the units, under lights of its own in games whose
@@ -222,6 +225,23 @@ private:
     float m_stamp[16] = {};
     bool StampAtlas();                            // made once from the paintings; false if it can't be
     bool StampFor(IDirect3DBaseTexture9* sheet);  // sets m_stamp (and the textures) for a terrain draw with this sheet
+    // [terrain tiles] JigsawPiecesNPaint: the coverage map (s12, JigsawCover, uploaded when its version changes), which
+    // blend and grid sheets are the painted terrains' (by content), and this draw's c33 (the set's channel; all 0: not
+    // painted) and c34 (world xy -> s12's uv).
+    struct CoverSheet
+    {
+        TextureList match;
+        int channel = 0;
+    };
+    IDirect3DTexture9* m_coverTex = nullptr;
+    unsigned m_coverVersion = 0;
+    int m_coverSize[2] = {};
+    bool m_coverWrap[2] = {};
+    std::vector<CoverSheet> m_coverSheets;
+    bool m_coverSheetsLoaded = false;
+    std::unordered_map<const void*, int> m_coverSheetOf;  // by sheet: index in m_coverSheets, or -1
+    float m_cover[8] = {};
+    bool CoverFor(IDirect3DBaseTexture9* sheet);  // sets m_cover (and the texture) for a terrain draw with this sheet
     bool m_loggedClamp = false;
     IDirect3DPixelShader9* m_blurPs = nullptr;
     IDirect3DVertexShader9* m_riverFloodVs = nullptr;  // River_Shader P0 (floodplain) with shadows

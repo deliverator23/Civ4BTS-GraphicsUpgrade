@@ -58,12 +58,16 @@ struct Config
     // pieces.xml and its heightmaps, or a full path), added onto the base tile of every square touching one.
     // JigsawPiecesNFloor: what those plots count as for that base tile (keep, water or land); JigsawPiecesNHeight: grid
     // units a height level (not set: pieces.xml's fHeightScale, else 1). A plot is in the first N listing its terrain.
+    // JigsawPiecesNPaint: the terrain shader draws those terrains' layer solid where the pieces rise, fully from this
+    // many of the pieces' levels up (smoothly from 0), so their slopes show the set's terrain, not the blend of the
+    // terrains round it (0 = off; Shader Model 3; the first 4 sets that run).
     struct JigsawSet
     {
         std::wstring terrains, pieces;
         int base = 0;  // Jigsaw::Base: 0 keep, 1 water, 2 land
         bool hasHeight = false;
         float height = 1.0f;
+        float paint = 2.0f;
     };
     JigsawSet jigsaw[8];
     // PlotStampsNTerrains=<terrain types>, N 1..8 (experimental, plot_stamps.h; empty = off): every plot of those
@@ -213,8 +217,8 @@ struct Config
     // the normals turned meshNormalStrength (0..1) of the way to each triangle's own slope where it differs by more
     // than whole-number heights can put it out (Shader Model 3); 3 fine: as 1, the normals from a second grid at the
     // vertices' spacing round the view, each a plane fitted through the terraces (fine_normals.h; Shader Model 3).
-    // TerrainShadingToggleKey steps through them in game.
-    int terrainShading = 0;
+    // TerrainShadingToggleKey steps through them in game. Default (not set, or empty): fine.
+    int terrainShading = 3;
     float meshNormalStrength = 1.0f;
     UINT terrainShadingKey = VK_OEM_MINUS;
     bool blendTileClamp = true;  // read blend sheets inside each square's tile at every mip (Shader Model 3)
@@ -335,6 +339,26 @@ struct MixedCoastSheet
     bool overlay = false;  // the peak layer: its share is of all the land corners
 };
 std::vector<MixedCoastSheet> MixedCoastSheets();
+// [terrain tiles] JigsawPiecesNPaint (terrain_sets.cpp): how much of the ground each painted jigsaw set's terrain covers,
+// for the terrain shader (false when none): rgba, a channel a painted set (0..255), k texels a plot each way, texel
+// (u, v) at plot (u / k, v / k) (row 0 first; plot centres at whole numbers, y north); the map's size in plots and
+// wrap, a version that changes with the data, and world xy -> plot coordinates (x = scale, yz = offset). And the
+// painted terrains' blend and grid sheets (paths under Assets), each with its set's channel.
+struct JigsawCoverMap
+{
+    const uint8_t* rgba = nullptr;
+    int width = 0, height = 0, k = 1;
+    bool wrapX = false, wrapY = false;
+    unsigned version = 0;
+    float toPlot[3] = {};
+};
+bool JigsawCover(JigsawCoverMap& out);
+struct JigsawCoverSheet
+{
+    std::wstring path;
+    int channel = 0;
+};
+std::vector<JigsawCoverSheet> JigsawCoverSheets();
 // [terrain tiles] PlotStamps<n>Textures (terrain_sets.cpp): which painting each plot has, for the terrain shader (false
 // when none): two bytes a plot (the first 0: no stamp, 255: a stamp with no painting, else the atlas cell + 1; the second
 // the layer it's painted on, PlotStampsSheet::layer), the map's size and wrap, a version that changes with the data, and

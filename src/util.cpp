@@ -529,6 +529,8 @@ void LoadConfig()
         const std::wstring height = IniString(ini, L"terrain tiles", (n + L"Height").c_str(), L"");
         j.hasHeight = !height.empty();
         j.height = j.hasHeight ? static_cast<float>(_wtof(height.c_str())) : 1.0f;
+        j.paint = (std::max)(0.0f, static_cast<float>(
+            _wtof(IniString(ini, L"terrain tiles", (n + L"Paint").c_str(), L"2").c_str())));
     }
     for (int s = 0; s < 8; ++s)  // PlotStamps1..8
     {
@@ -684,9 +686,11 @@ void LoadConfig()
     g_config.detailNormalStrength = (std::max)(
         0.0f, static_cast<float>(_wtof(IniString(ini, L"textures", L"DetailNormalStrength", L"1").c_str())));
     {
-        std::wstring shading = IniString(ini, L"lighting", L"TerrainShading", L"baked");
+        std::wstring shading = IniString(ini, L"lighting", L"TerrainShading", L"fine");
         for (auto& c : shading)
             c = static_cast<wchar_t>(towlower(c));
+        if (shading.empty())
+            shading = L"fine";  // TerrainShading= (empty): the default
         g_config.terrainShading = shading == L"normals" || shading == L"1" ? 1
                                   : shading == L"mesh" || shading == L"2"    ? 2
                                   : shading == L"fine" || shading == L"3"    ? 3

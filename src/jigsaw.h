@@ -368,6 +368,50 @@ public:
         return 1;
     }
 
+    // [terrain tiles] JigsawPiecesNPaint: how much of the ground the set's terrain covers, for the terrain shader. k
+    // samples a plot each way: sample (u, v) is the field at plot (u / k, v / k) (plot centres at whole numbers, x east,
+    // y north), out[v * width * k + u]. 0 where the field is flat, 1 where it rises `full` pixel values (levels x 256)
+    // or more, smooth between; each sample keeps the most of what out held and this set's. Off a map that doesn't wrap,
+    // nothing.
+    void Coverage(int k, float full, std::vector<float>& out) const
+    {
+        const int W = map_.width * k, H = map_.height * k;
+        if (k < 1 || full <= 0 || W <= 0 || H <= 0 || out.size() != static_cast<size_t>(W) * H)
+            return;
+        for (const Placement& pl : placements_)
+        {
+            int lo[2] = {1 << 20, 1 << 20}, hi[2] = {-(1 << 20), -(1 << 20)};
+            for (const auto* list : {&pl.frame, &pl.removed})
+                for (const auto& f : *list)
+                    for (int a = 0; a < 2; ++a)
+                        lo[a] = (std::min)(lo[a], f[a]), hi[a] = (std::max)(hi[a], f[a]);
+            if (lo[0] > hi[0])
+                continue;
+            // a piece reaches one plot round its plots (in its own frame, unwrapped)
+            for (int v = (lo[1] - 1) * k; v <= (hi[1] + 1) * k; ++v)
+            {
+                int row = v;
+                if (map_.wrapY)
+                    row = ((v % H) + H) % H;
+                else if (v < 0 || v >= H)
+                    continue;
+                for (int u = (lo[0] - 1) * k; u <= (hi[0] + 1) * k; ++u)
+                {
+                    int col = u;
+                    if (map_.wrapX)
+                        col = ((u % W) + W) % W;
+                    else if (u < 0 || u >= W)
+                        continue;
+                    const float val = Eval(pl, static_cast<float>(u) / k, static_cast<float>(v) / k);
+                    if (val <= 0)
+                        continue;
+                    float& o = out[static_cast<size_t>(row) * W + col];
+                    o = (std::max)(o, Smooth(val / full));
+                }
+            }
+        }
+    }
+
     // The set's corners of engine square (x, y): TL 1, TR 2, BR 4, BL 8 (the engine's corner bits).
     int Mask(int x, int y) const
     {

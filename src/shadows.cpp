@@ -168,10 +168,15 @@ void Shadows::ReleaseAll()
     ReleaseDefault();
     IUnknown* objects[] = {m_terrainVs, m_terrainPs,   m_blurPs, m_riverFloodVs, m_riverFloodPs,
                            m_riverVs,   m_riverPs,     m_waterVs, m_waterPs, m_riverFlow,
-                           m_terrainSheetVs, m_terrainSheetPs, m_mixTex, m_stampAtlas, m_stampPlots};
+                           m_terrainSheetVs, m_terrainSheetPs, m_mixTex, m_stampAtlas, m_stampPlots, m_coverTex};
     for (IUnknown* o : objects)
         if (o)
             o->Release();
+    m_coverTex = nullptr;
+    m_coverVersion = 0;
+    m_coverSheets.clear();
+    m_coverSheetsLoaded = false;
+    m_coverSheetOf.clear();
     m_riverFlow = nullptr;
     m_terrainSheetVs = nullptr;
     m_terrainSheetPs = nullptr;
@@ -275,6 +280,89 @@ bool Shadows::MixFor(IDirect3DBaseTexture9* sheet)
                            static_cast<float>(map.width), static_cast<float>(map.height), map.wrapX ? 1.0f : 0.0f,
                            map.wrapY ? 1.0f : 0.0f};
     memcpy(m_mix, mix, sizeof(m_mix));
+    return true;
+}
+
+bool Shadows::CoverFor(IDirect3DBaseTexture9* sheet)
+{
+    memset(m_cover, 0, sizeof(m_cover));
+    JigsawCoverMap map;
+    if (!sheet || !JigsawCover(map))
+        return false;
+    if (!m_coverSheetsLoaded)
+    {
+        m_coverSheetsLoaded = true;
+        const std::vector<JigsawCoverSheet> sheets = JigsawCoverSheets();
+        m_coverSheets.resize(sheets.size());
+        for (size_t k = 0; k < sheets.size(); ++k)
+        {
+            m_coverSheets[k].match.Load(sheets[k].path, "[terrain tiles] JigsawPiecesNPaint's blend sheets");
+            m_coverSheets[k].channel = sheets[k].channel;
+        }
+    }
+    auto it = m_coverSheetOf.find(sheet);
+    if (it == m_coverSheetOf.end())
+    {
+        int which = -1;
+        for (size_t k = 0; k < m_coverSheets.size() && which < 0; ++k)
+            if (m_coverSheets[k].match.Contains(sheet))
+                which = static_cast<int>(k);
+        it = m_coverSheetOf.emplace(sheet, which).first;
+    }
+    if (it->second < 0)
+        return false;
+    // The coverage texture: made for the map's size, filled again when the data changes.
+    const int w = map.width * map.k, h = map.height * map.k;
+    if (m_coverTex && (m_coverSize[0] != w || m_coverSize[1] != h))
+    {
+        const ULONG before = DeviceRefs(m_dev);
+        m_coverTex->Release();
+        m_coverTex = nullptr;
+        const ULONG after = DeviceRefs(m_dev);
+        m_internalRefs -= (before > after && m_internalRefs >= before - after) ? before - after : 0;
+    }
+    if (!m_coverTex)
+    {
+        const ULONG before = DeviceRefs(m_dev);
+        if (FAILED(m_dev->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &m_coverTex, nullptr)))
+        {
+            m_coverTex = nullptr;
+            return false;
+        }
+        m_internalRefs += DeviceRefs(m_dev) - before;
+        m_coverSize[0] = w;
+        m_coverSize[1] = h;
+        m_coverVersion = map.version - 1;
+    }
+    if (m_coverVersion != map.version)
+    {
+        D3DLOCKED_RECT lr;
+        if (FAILED(m_coverTex->LockRect(0, &lr, nullptr, 0)))
+            return false;
+        for (int y = 0; y < h; ++y)
+        {
+            uint8_t* row = static_cast<uint8_t*>(lr.pBits) + y * lr.Pitch;
+            const uint8_t* from = map.rgba + static_cast<size_t>(y) * w * 4;
+            for (int x = 0; x < w; ++x)  // A8R8G8B8: b, g, r, a in memory
+            {
+                row[x * 4 + 0] = from[x * 4 + 2];
+                row[x * 4 + 1] = from[x * 4 + 1];
+                row[x * 4 + 2] = from[x * 4 + 0];
+                row[x * 4 + 3] = from[x * 4 + 3];
+            }
+        }
+        m_coverTex->UnlockRect(0);
+        m_coverVersion = map.version;
+    }
+    m_coverWrap[0] = map.wrapX;
+    m_coverWrap[1] = map.wrapY;
+    // texel u is at plot u / k: uv = (plot x k + 0.5) / size, plot = world x toPlot.x + toPlot.yz
+    const int c = m_coverSheets[it->second].channel;
+    m_cover[c & 3] = 1;
+    m_cover[4] = map.toPlot[0] / map.width;
+    m_cover[5] = map.toPlot[0] / map.height;
+    m_cover[6] = (map.toPlot[1] * map.k + 0.5f) / w;
+    m_cover[7] = (map.toPlot[2] * map.k + 0.5f) / h;
     return true;
 }
 
@@ -865,10 +953,11 @@ bool Shadows::DrawReceiver(const ShaderInfo& vs, const ShaderInfo* ps, const std
         }
         MixFor(sheet);
         StampFor(sheet);
+        const bool covered = CoverFor(sheet);
         if (sheet)
             sheet->Release();
         // ...also for TerrainShading mesh: each triangle's slope needs the screen derivatives Shader Model 3 has
-        const bool sheetShader = m_sheet[3] > 0 || m_mix[3] > 0 || m_stamp[3] > 0 ||
+        const bool sheetShader = m_sheet[3] > 0 || m_mix[3] > 0 || m_stamp[3] > 0 || covered ||
                                  (terrainLight && (shading[1] > 0 || fineNormals));
         if (sheetShader && !m_terrainSheetTried)
         {
@@ -1154,6 +1243,9 @@ HRESULT Shadows::DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9*
     IDirect3DBaseTexture9 *oldMixMap = nullptr, *oldStampPlots = nullptr, *oldStampAtlas = nullptr, *oldFine = nullptr;
     float oldFineGrid[4];
     DWORD oldSamp8[8];
+    IDirect3DBaseTexture9* oldCover = nullptr;
+    float oldCoverConst[8];
+    DWORD oldSamp12[8];
     DWORD oldSamp9[6], oldSamp10[6], oldSamp11[5], oldSamp11Address[3], oldBorder9 = 0, oldBorder10 = 0;
     IDirect3DBaseTexture9 *oldNormals = nullptr, *oldHills = nullptr, *oldDetailMap = nullptr;
     DWORD oldSamp5[8], oldSamp6[8], oldSamp7[9];
@@ -1272,6 +1364,19 @@ HRESULT Shadows::DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9*
                 m_dev->SetSamplerState(8, kShadowSamplerStates[k], fineSamp[k]);
             const float fineGridOn[4] = {fineGrid[0], fineGrid[1], fineGrid[2], fineOn ? 1.0f : 0.0f};
             m_dev->SetPixelShaderConstantF(32, fineGridOn, 1);
+            // JigsawPiecesNPaint's coverage (s12: bilinear, wrapping as the map does, no mips) and c33-c34
+            m_dev->GetTexture(12, &oldCover);
+            m_dev->GetPixelShaderConstantF(33, oldCoverConst, 2);
+            for (int k = 0; k < 8; ++k)
+                m_dev->GetSamplerState(12, kShadowSamplerStates[k], &oldSamp12[k]);
+            const bool coverOn = m_cover[0] + m_cover[1] + m_cover[2] + m_cover[3] > 0;
+            m_dev->SetTexture(12, coverOn ? m_coverTex : nullptr);
+            const DWORD coverSamp[8] = {m_coverWrap[0] ? DWORD(D3DTADDRESS_WRAP) : DWORD(D3DTADDRESS_CLAMP),
+                                        m_coverWrap[1] ? DWORD(D3DTADDRESS_WRAP) : DWORD(D3DTADDRESS_CLAMP),
+                                        D3DTADDRESS_CLAMP, 0, D3DTEXF_LINEAR, D3DTEXF_LINEAR, D3DTEXF_NONE, FALSE};
+            for (int k = 0; k < 8; ++k)
+                m_dev->SetSamplerState(12, kShadowSamplerStates[k], coverSamp[k]);
+            m_dev->SetPixelShaderConstantF(33, m_cover, 2);
         }
     }
     else
@@ -1323,6 +1428,12 @@ HRESULT Shadows::DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9*
                 m_dev->SetSamplerState(8, kShadowSamplerStates[k], oldSamp8[k]);
             if (oldFine)
                 oldFine->Release();
+            m_dev->SetTexture(12, oldCover);
+            m_dev->SetPixelShaderConstantF(33, oldCoverConst, 2);
+            for (int k = 0; k < 8; ++k)
+                m_dev->SetSamplerState(12, kShadowSamplerStates[k], oldSamp12[k]);
+            if (oldCover)
+                oldCover->Release();
             for (int k = 0; k < 6; ++k)
             {
                 m_dev->SetSamplerState(9, kMixSamplerStates[k], oldSamp9[k]);

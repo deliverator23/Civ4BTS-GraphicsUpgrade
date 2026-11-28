@@ -4708,7 +4708,38 @@ static int JigsawTest(const wchar_t* folder)
         const bool a = wf.Tile(0, sy, 16, t0.data()), b = wf.Tile(wrap.width, sy, 16, tw.data());
         sameEdge = sameEdge && a == b && (!a || t0 == tw);
     }
-    // the hook site: a JMP to the thunk and a NOP over SUB ESP,0x10; CMP EDI,1, only over those bytes
+    // JigsawPiecesNPaint's coverage: each sample the field there, 0 where flat, 1 from `full` up, smooth between; the
+    // wrapping map's seam included, and nothing off a map that doesn't wrap (but the field on it)
+    int coverBad = 0, coverSolid = 0, coverPart = 0, coverFlat = 0;
+    {
+        const int k = 8;
+        // solid from half the test pieces' peak (their sides are steep, so a smaller `full` leaves no part covered)
+        float peakValue = 0;
+        for (int v = 0; v < wrap.height * k; ++v)
+            for (int u = 0; u < wrap.width * k; ++u)
+                peakValue = (std::max)(peakValue, wf.At(static_cast<float>(u) / k, static_cast<float>(v) / k) / units);
+        const float full = (std::max)(1.0f, peakValue * 0.5f);
+        auto check = [&](const Field& f, const Map& m) {
+            std::vector<float> cov(static_cast<size_t>(m.width) * k * m.height * k, 0.0f);
+            f.Coverage(k, full, cov);
+            for (int v = 0; v < m.height * k; ++v)
+                for (int u = 0; u < m.width * k; ++u)
+                {
+                    const float X = static_cast<float>(u) / k, Y = static_cast<float>(v) / k;
+                    const float val = f.At(X, Y) / units;  // At reads across the seam only where the map wraps
+                    float t = (std::min)(1.0f, (std::max)(0.0f, val / full));
+                    const float want = val > 0 ? t * t * (3 - 2 * t) : 0.0f;
+                    const float got = cov[static_cast<size_t>(v) * m.width * k + u];
+                    coverBad += std::fabs(got - want) > 1e-3f ? 1 : 0;
+                    coverSolid += got > 0.999f ? 1 : 0;
+                    coverPart += got > 0.001f && got < 0.999f ? 1 : 0;
+                    coverFlat += got < 0.001f ? 1 : 0;
+                }
+        };
+        check(wf, wrap);
+        check(field, field.MapNow());
+    }
+    const bool cover = coverBad == 0 && coverSolid > 0 && coverPart > 0 && coverFlat > 0;    // the hook site: a JMP to the thunk and a NOP over SUB ESP,0x10; CMP EDI,1, only over those bytes
     const uint32_t imgBase = 0x400000, thunk = 0x10006000, kBaseStamp = Exe::kSteam.baseStamp;
     std::vector<uint8_t> img(0x80000, 0xcc);
     const auto sites = Sites(imgBase, thunk, Exe::kSteam);
@@ -4748,10 +4779,10 @@ static int JigsawTest(const wchar_t* folder)
     QueryPerformanceCounter(&q3);
     printf("JIGSAW dds=%d ddsrefused=%d xml=%d xmlrefused=%d xmldefault=%d geometry=%d combine=%d exact64=%d exact16=%d "
            "cut=%d mask=%d lattice=%d once=%d massif=%d base=%d grid=%d gridview=%d local=%d refit=%d deterministic=%d "
-           "wrap=%d hooked=%d siterefused=%d hugeplots=%d hugecut=%d fitms=%d cutms=%d real=%d\n",
+           "wrap=%d cover=%d hooked=%d siterefused=%d hugeplots=%d hugecut=%d fitms=%d cutms=%d real=%d\n",
            dds, ddsRefused, xmlOk, xmlRefused, xmlDefault, geometry, combine, exact64, exact16,
            cut64 == touching && cut16 == touching, mask, lattice, once, lowest > 0.5f, base, grid, gridView, local, refit,
-           deterministic, across && sameEdge, hooked, siteRefused, static_cast<int>(many.size()), hugeCut,
+           deterministic, across && sameEdge, cover, hooked, siteRefused, static_cast<int>(many.size()), hugeCut,
            static_cast<int>((q2.QuadPart - q1.QuadPart) * 1000 / f0.QuadPart),
            static_cast<int>((q3.QuadPart - q2.QuadPart) * 1000 / f0.QuadPart), real);
     printf("JIGSAW placements on %d plots: %d four-plot, %d three-plot, %d two-plot, %d one-plot (%d%% of plots in "

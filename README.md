@@ -125,7 +125,7 @@ The ones you're most likely to want:
 | `[reflection] Size` | Reflection sharpness: 1024, or 512 to save a little speed |
 | `[lighting] Enabled` | GraphicsUpgrade's lighting (1), or BtS's own (0) |
 | `[lighting] LightCycleOn` | The day–night cycle on (1) or off (0) |
-| `[lighting] TerrainShading` | How slopes are shaded: `baked` (BtS's lightmap, turned with the sun; soft, so sharp ridges come out darker or lighter than they face), `normals` (from the slopes and the sun alone), `mesh` (as `normals`, plus each triangle's own slope at sharp edges; `MeshNormalStrength` 0 to 1) or `fine` (slopes at the terrain's full detail around the view, smoothed of BtS's whole-number height steps: crisp and smooth; about 9 MB). `TerrainShadingToggleKey` (Ctrl+Shift+-) steps through them |
+| `[lighting] TerrainShading` | How slopes are shaded: `fine` (the default: slopes at the terrain's full detail around the view, smoothed of BtS's whole-number height steps: crisp and smooth; about 9 MB), `baked` (BtS's lightmap, turned with the sun; soft, so sharp ridges come out darker or lighter than they face), `normals` (from the slopes and the sun alone) or `mesh` (as `normals`, plus each triangle's own slope at sharp edges; `MeshNormalStrength` 0 to 1). `TerrainShadingToggleKey` (Ctrl+Shift+-) steps through them |
 | `[textures] Anisotropy` | How sharp distant ground, roads and water stay: 2 to 16, or 1 for BtS's own filtering |
 | `[textures] DetailNormals` | Bumps on the ground that catch the sun (1) or not (0); needs the lighting on |
 | `[textures] DetailBumpiness` | How bumpy the ground looks (0 = only where a mod gives a normal map) |
