@@ -145,7 +145,8 @@ static std::vector<std::pair<std::wstring, std::wstring>> IniSection(const std::
 static bool IsListSetting(const std::wstring& key)
 {
     for (const wchar_t* name :
-         {L"SurfaceTextures", L"NoShadowTextures", L"BlobShadowTexture", L"ModelsUnderBorders", L"AreaBorderTextures"})
+         {L"SurfaceTextures", L"NoShadowTextures", L"BlobShadowTexture", L"ModelsUnderBorders", L"AreaBorderTextures",
+          L"LitEffectTextures", L"GroundLitTextures"})
         if (_wcsicmp(key.c_str(), name) == 0)
             return true;
     return false;
@@ -809,13 +810,23 @@ void LoadConfig()
     g_config.moonHeight = height(L"MoonHeight", 50);
     g_config.shadowsFollowSun = IniInt(ini, L"lighting", L"ShadowsFollowSun", 1) != 0;
     g_config.moonGlintSet = rgb(L"MoonGlint", g_config.moonGlint);
-    // LitEffectTextures: TextureList entries, or "*" for every blended, unlit effect.
-    g_config.litEffectTextures = IniString(ini, L"lighting", L"LitEffectTextures", L"");
-    g_config.groundLitTextures = IniString(ini, L"lighting", L"GroundLitTextures", L"");
-    std::wstring allEffects = g_config.litEffectTextures;
-    allEffects.erase(0, allEffects.find_first_not_of(L" \t"));
-    allEffects.erase(allEffects.find_last_not_of(L" \t") + 1);
-    g_config.litEffectsAll = allEffects == L"*";
+    // LitEffectTextures: TextureList entries, or "*" (an entry of its own, on any of the setting's lines) for every
+    // blended, unlit effect.
+    g_config.litEffectTextures = IniList(ini, L"lighting", L"LitEffectTextures", L"");
+    g_config.groundLitTextures = IniList(ini, L"lighting", L"GroundLitTextures", L"");
+    g_config.litEffectsAll = false;
+    for (size_t start = 0; start <= g_config.litEffectTextures.size();)
+    {
+        size_t end = g_config.litEffectTextures.find(L';', start);
+        if (end == std::wstring::npos)
+            end = g_config.litEffectTextures.size();
+        std::wstring entry = g_config.litEffectTextures.substr(start, end - start);
+        entry.erase(0, entry.find_first_not_of(L" \t"));
+        entry.erase(entry.find_last_not_of(L" \t") + 1);
+        if (entry == L"*")
+            g_config.litEffectsAll = true;
+        start = end + 1;
+    }
     if (g_config.litEffectsAll)
         g_config.litEffectTextures.clear();
     const float range =

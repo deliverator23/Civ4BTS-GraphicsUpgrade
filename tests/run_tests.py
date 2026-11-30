@@ -780,6 +780,10 @@ def main():
             ('effect', 'all', 'LitEffectTextures=*\n', lit_effect, 'additive effect at night, every effect listed (*)'),
             ('effect', 'listed', f'LitEffectTextures={other_dds}; {effect_dds}\n', lit_effect,
              'additive effect at night, its texture listed'),
+            ('effect', 'listed2', f'LitEffectTextures={other_dds}\nLitEffectTextures={effect_dds}\n', lit_effect,
+             'additive effect at night, its texture listed on a second LitEffectTextures line'),
+            ('effect', 'all2', f'LitEffectTextures={other_dds}\nLitEffectTextures=*\n', lit_effect,
+             'additive effect at night, * on a second LitEffectTextures line'),
             ('effectlit', 'all', 'LitEffectTextures=*\n', lit_effect,
              'additive effect lit with an emissive-only material, at night'),
             ('effect', 'unlisted', f'LitEffectTextures={other_dds}\n', ground + 64,
@@ -1221,6 +1225,10 @@ def main():
     rgb, ok = light_run('ff_ground_other', hot + 'BuildingLightRange=2\nGroundLitTextures=Art\\other.dds\n', ff='tex',
                         files={'Assets/Art/other.dds': grey_dds[:-4] + struct.pack('<I', 0xFF505050)})
     check(near(rgb, (98, 90, 81)) and ok, f'a model with another texture is lit as before -> {rgb}, expected (98, 90, 81)')
+    rgb, ok = light_run('ff_ground_2lines', hot + 'GroundLitTextures=Art\\other.dds\nGroundLitTextures=Art\\rock.dds\n',
+                        ff='tex', files={**listed, 'Assets/Art/other.dds': grey_dds[:-4] + struct.pack('<I', 0xFF505050)})
+    check(near(rgb, (133, 115, 98)) and ok, f'GroundLitTextures: the texture listed on a second line counts too -> {rgb}, '
+          f'expected (133, 115, 98)')
     # Just after a unit's blob, a model counts as that unit's part; listed, it keeps the Building light and the sum.
     unit_blob = grey_dds[:-4] + struct.pack('<I', 0xFF808080)
     rgb, ok = light_run('ff_ground_unit', hot + 'GroundLitTextures=Art\\rock.dds\n[shadows]\nEnabled=1\n'
