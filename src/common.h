@@ -144,7 +144,7 @@ struct Config
     UINT reflectionKey = 0;
     bool overlayEnabled = false;        // debug: show the reflection texture (colour and alpha) in a screen corner
     UINT overlayKey = 0;
-    // Water: BtS's water drawn with the reflective, dynamic water shader and Colonization's textures, the reflection
+    // Water: BtS's water drawn with the reflective, dynamic water shader, its own textures, the reflection
     // and a screen-copy refraction.
     bool waterEnabled = false;
     UINT waterKey = '1';
@@ -152,6 +152,9 @@ struct Config
     // the one at the start (0 = water_normal.dds).
     UINT waterNormalKey = '7';
     int waterNormalMap = 0;
+    // Files in the GraphicsUpgrade\Assets folder next to the DLL used in place of the game's and mods' own
+    // (asset_overrides.h).
+    bool assetOverrides = true;
     // The running mod's GraphicsUpgrade folder (Mods\<name>\GraphicsUpgrade), if it has one: its GraphicsUpgrade.ini
     // overrides the game folder's setting by setting, and its water textures come first. Empty: no mod, or none.
     std::wstring modDir;  // the mod's folder (Mods\<name>), empty with no mod
@@ -173,7 +176,7 @@ struct Config
     float caustics = 1.0f;
     int waveShading = 64;  // the waves' faces lit by the glint's light, and sparkle around it: 0 (off) to 255
     float foamLight = 0.4f;  // how much of the change of light the coast waves' foam takes: 0 = white, as BtS, to 1
-    int riverGlint = 128;  // the sea's glint off the rivers: 0 (off), 128 (normal) to 255
+    int riverGlint = 128;  // the sea's glint off the rivers: 0 (off), 128 (as bright as the sea's) to 255
     float riverShimmer = 3;  // how far the rivers' ripples sway along the channel, texels of their normal map (0 = still)
     UINT underwaterBands = 8;
     // Sun shadows: units, ships, trees and buildings drawn from the sun into a coverage texture, blurred, and applied
@@ -276,6 +279,10 @@ struct Config
     // ground (BtS bakes the terrain's light at half strength and doubles it). When sun and ambient add up past 1,
     // whatever faces up stays at its texture's colour whatever the light, unless this is above 1 (Lighting::Headroom).
     float buildingLightRange = 1.0f;
+    // [lighting] EmissiveFollowsLight: a lit fixed-function model's emissive colour (some of BtS's resources, such as
+    // wheat and silk, have a full one, so they show their texture's colour whatever the light) is scaled by the
+    // terrain's change of light, as the roads are (Lighting::DecalLight), so it darkens at night with the ground.
+    bool emissiveFollowsLight = true;
     bool matchShadowDirection = true;  // light units and ships from the shadows' sun direction
     bool haveLightDirection = false;   // LightDirection set: light units and ships from it instead
     float lightDirection[3] = {0, 0, -1};  // direction the light travels, like SunDirection
@@ -291,6 +298,9 @@ extern Config g_config;
 extern HMODULE g_self;
 
 void LoadConfig();
+// [general] AssetOverrides: the game's file lookup looks in GraphicsUpgrade\Assets first (asset_overrides.cpp); logs
+// what it did. Once.
+void ApplyAssetOverrides();
 // [debug] TerrainVertsPerPlot: patch the running exe's terrain code (terrain_patch.cpp); logs what it did. Once.
 void ApplyTerrainPatch();
 // [terrain tiles] TilePicker: hook the heightmap tile picks (terrain_sets.cpp); logs what it did. Once.

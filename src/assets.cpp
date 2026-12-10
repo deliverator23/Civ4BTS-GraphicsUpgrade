@@ -146,10 +146,13 @@ bool HasDdsExtension(const std::string& name)
     return name.size() > 4 && name.compare(name.size() - 4, 4, ".dds") == 0;
 }
 
-// The Assets folders the game reads art from, the running mod's first.
+// The Assets folders the game reads art from: GraphicsUpgrade\Assets (asset_overrides.h), then the running mod's, then
+// the games'.
 std::vector<std::wstring> AssetDirs()
 {
     std::vector<std::wstring> dirs;
+    if (g_config.assetOverrides)
+        dirs.push_back(ProxyDir() + L"\\GraphicsUpgrade\\Assets");
     if (!g_config.modDir.empty())
         dirs.push_back(g_config.modDir + L"\\Assets");
     const std::wstring bts = ProxyDir();
@@ -256,9 +259,11 @@ bool ReadAsset(const std::wstring& name, std::vector<uint8_t>& out, std::wstring
     std::string packed;
     for (wchar_t c : path)
         packed += static_cast<char>(towlower(c));
-    std::vector<std::wstring> dirs = AssetDirs();
-    if (modOnly)
-        dirs.resize(g_config.modDir.empty() ? 0 : 1);
+    std::vector<std::wstring> dirs;
+    if (!modOnly)
+        dirs = AssetDirs();
+    else if (!g_config.modDir.empty())
+        dirs.push_back(g_config.modDir + L"\\Assets");
     for (const std::wstring& dir : dirs)
     {
         if (ReadFileBytes(dir + L"\\" + path, out))

@@ -209,6 +209,10 @@ class TestIni:
             f.write(with_baseline(''.join(self.parts)))
 
 
+# Where the package has the water's textures, next to the DLL.
+WATER_ART = os.path.join('GraphicsUpgrade', 'Assets', 'Art', 'GraphicsUpgrade')
+
+
 def check(cond, what):
     print(('  ok   ' if cond else '  FAIL ') + what)
     if not cond:
@@ -355,6 +359,24 @@ def main():
         check(xl.get('strings') == 1 and xl.get('cellslots') == 1 and xl.get('crt') == 1,
               f"{label}: the heightmap path strings, the landscape getters' delay-load slots and the CRT's srand / rand "
               'where the layout has them')
+
+        if not steam:
+            check('FILELOOKUP lookup=0x287050 find=0x28e210 new=0x4f4320 construct=0x14a10 list=0xbe29d0' in xout,
+                  "GOG: the game's file lookup and the functions asset overrides need, each in one place")
+
+    print('asset overrides ([general] AssetOverrides):')
+    check('asset overrides: no files in' in log, 'no GraphicsUpgrade\\Assets folder: nothing done')
+    oout = run([os.path.join(TEST, 'test_proxy.exe'), 'overrides'])
+    m = re.search(r'^OVERRIDES (located.*)$', oout, re.M)
+    ov = {k: int(v) for k, v in (kv.split('=') for kv in m.group(1).split())} if m else {}
+    check(ov.get('located') == 1, f"the game's file lookup and what it calls found by their code {ov}")
+    check(ov.get('refusedother') == 1 and ov.get('refusedtwice') == 1, 'other code, or the same twice: refused')
+    check(ov.get('before') == 1, "before: a mod's file, then CustomAssets', then BtS's")
+    check(ov.get('wins') == 1 and ov.get('added') == 1, "after: our file before the mod's, and one only we have is found")
+    check(ov.get('rest') == 1 and ov.get('missing') == 1 and ov.get('empty') == 1 and ov.get('noarchive') == 1,
+          'files we have no version of are found as before; missing files, empty and null paths as before')
+    check(ov.get('reload') == 1, "still first when the game has emptied its list of catalogues (loading a mod)")
+    check(ov.get('kept') == 1, "the caller's registers kept")
 
     print('terrain tile groups ([terrain tiles], experimental):')
     check("terrain tile groups: not applied: test_proxy.exe isn't Civ4BeyondSword.exe" in log,
@@ -622,14 +644,15 @@ def main():
 
     def shadow_run(label, enabled, overlay='none', extra='', buildings=1, shadows_extra='', flagpole=False,
                    old=False, game_dir=None, flag_stage=0, mod_files=None, flag_dds=None, ramp=False, sun='-1,0,-1',
-                   sheet='0', water_height=0):
+                   sheet='0', water_height=0, river_normal=None, river_uv=None):
         """Harness 'shadow' scene with shadows on or off; returns its SHADOW values and session log. sun: [shadows]
         SunDirection; water_height: [reflection] WaterHeight. old: the
         terrain and unit shaders named as in older BtS builds; game_dir: BtS's tree and river shaders from there;
         flag_stage: the texture stage the flag texture is on (flag_dds: another texture there); mod_files: {path in a
         mod folder: bytes}, run with mod= that folder; ramp: the detail texture brightens along u (256 texels); sheet '1':
         the base texture is a 16x16 blend sheet, tile rows 0-1 grey 0x20, 2-3 grey 0x60 (the boundary at world y = 0);
-        'L', 'H': all 0x20, all 0x60."""
+        'L', 'H': all 0x20, all 0x60. river_normal: river1's normal map, flat in this colour (RRGGBB) or 'ripples';
+        river_uv: the spot in the river atlas all of it shows ('u,v')."""
         sdir = os.path.join(TEST, f'shadow_{overlay}_{label}')
         # extra: more INI text (e.g. a [lighting] section)
         sout_dir = os.path.join(sdir, 'out')
@@ -638,9 +661,9 @@ def main():
         os.makedirs(sdir)
         shutil.copyfile(DLL, os.path.join(sdir, 'd3d9.dll'))
         # The water's textures, as the release package has them, for runs that turn the water on (the river glint).
-        os.makedirs(os.path.join(sdir, 'GraphicsUpgrade'))
+        os.makedirs(os.path.join(sdir, WATER_ART))
         for fn in ('water_normal.dds', 'water_env.dds'):
-            shutil.copyfile(os.path.join(ROOT, 'textures', fn), os.path.join(sdir, 'GraphicsUpgrade', fn))
+            shutil.copyfile(os.path.join(ROOT, 'Assets', 'art', 'GraphicsUpgrade', fn), os.path.join(sdir, WATER_ART, fn))
         with TestIni(os.path.join(sdir, 'GraphicsUpgrade.ini')) as f:
             f.write(f'[general]\nOutputDir={sout_dir}\nGames=*\n[reflection]\nWaterHeight={water_height}\n'
                     f'[shadows]\nEnabled={enabled}\nSunDirection={sun}\nDarkness=0.5\nOverlay=1\nBuildingShadows={buildings}\n'
@@ -656,6 +679,10 @@ def main():
             mod_arg = ['mod=' + mod]
         env = dict(os.environ, GU_TEST_OLD_SHADERS='1' if old else '0', GU_TEST_DETAIL_RAMP='1' if ramp else '0',
                    GU_TEST_SHEET=sheet)
+        if river_normal:
+            env['GU_TEST_RIVER_NORMAL'] = river_normal
+        if river_uv:
+            env['GU_TEST_RIVER_UV'] = river_uv
         sres = run([os.path.join(TEST, 'test_proxy.exe'), os.path.join(sdir, 'd3d9.dll'), 'shadow',
                     blob_dds if blob_dds and overlay == 'none' else '-', overlay, game_dir or river_dir] +
                    ([flag_dds or flagpole_dds, str(flag_stage)] if flagpole else []) + mod_arg, env=env)
@@ -672,9 +699,9 @@ def main():
             check(slog.count('shadows: created 2048x2048') >= 2, 'shadow targets created, and again after Reset')
             m = re.search(r'first sun camera centred at ([-\d.e]+),([-\d.e]+),[-\d.e]+, area ([\d.]+)x([\d.]+)', slog)
             check(m and abs(float(m.group(1))) < 1 and abs(float(m.group(2))) < 1 and
-                  float(m.group(3)) == 1280 and float(m.group(4)) == 896,
-                  f'sun camera fitted to the view: 1000x1000 of ground = 1000x707 seen from the 45-degree sun, '
-                  f'+5% and 60 units, rounded up to 64 (1280x896) {m.groups() if m else ""}')
+                  float(m.group(3)) == 1280 and float(m.group(4)) == 1280,
+                  f'sun camera fitted to the view: 1000x1000 of ground (the texture lies on the ground, whatever the '
+                  f'sun), +5% and 60 units, rounded up to 64 (1280x1280) {m.groups() if m else ""}')
     off, on = shadow['off'], shadow['on']
     print(f'  shadows off {off}\n  shadows on  {on}')
     # Shadows on the water's surface: BtS-style water (magenta, Colonization's off) over the ground takes the shadow
@@ -747,7 +774,13 @@ def main():
              'unlit road with the terrain lit as BtS baked it: unchanged'),
             ('symbol', 'night', 0, night, 173, 'plot symbol (yield icon) at night: unchanged'),
             ('symbol', 'nightsh', 1, night, 173, 'plot symbol (yield icon) at night, shadows on: unchanged'),
-            ('overlay', 'night', 0, night, 192, 'interface overlay on the ground at night: unchanged')):
+            ('overlay', 'night', 0, night, 192, 'interface overlay on the ground at night: unchanged')) + ((
+            # BtS draws the floodplain (River_Shader P0) unlit too, River.fx's lighting commented out: it takes the
+            # same change of light, through our copy of the pass, with the shadows off as well as on.
+            ('river0', 'night', 0, night, 86 * scale, 'floodplain at night: darkened as the terrain'),
+            ('river0', 'nightsh', 1, night, 86 * scale, 'floodplain at night, shadows on: darkened as the terrain'),
+            ('river0', 'baked', 0, '[lighting]\nEnabled=1\nMatchShadowDirection=0\n', 86,
+             'floodplain with the terrain lit as BtS baked it: unchanged')) if have_rivers else ()):
         v, _ = shadow_run(label, enabled, overlay, ini)
         check(abs(v.get('lit', 0) - expect) <= 4 and v.get('restored') == 1 and v['released'],
               f"{name} ({v.get('lit')}, expected {expect:.0f}); game state restored")
@@ -849,6 +882,17 @@ def main():
           abs(v.get('lit', 0) - expect) <= 4,
           f"BakedTerrainSun in the settings wins over the mod's SunLight.nif, the rest comes from it ({v.get('lit')}, "
           f"expected {expect:.0f})")
+    # GraphicsUpgrade\Assets (asset overrides) before the mod's: the same file the game then uses.
+    ours = light_rig_nif((1.0, 1.0, 50 / 255), (89 / 255, 103 / 255, 133 / 255), (-0.6, 0, -0.8))
+    both = {sunlight: rig, '../../GraphicsUpgrade/' + sunlight: ours}
+    _, rlog = shadow_run('rigours', 0, 'decal', night, mod_files=both)
+    check('baked terrain light: sun 255,255,50,' in rlog and
+          "asset overrides: not applied: test_proxy.exe isn't Civ4BeyondSword.exe" in rlog,
+          "a SunLight.nif in GraphicsUpgrade\\Assets read before the mod's (and no patch outside BtS)")
+    both['GraphicsUpgrade/GraphicsUpgrade.ini'] = b'[general]\r\nAssetOverrides=0\r\n'
+    _, rlog = shadow_run('rigoursoff', 0, 'decal', night, mod_files=both)
+    check('baked terrain light: sun 255,235,100,' in rlog and 'asset overrides: off' in rlog,
+          "AssetOverrides=0 in the mod's own GraphicsUpgrade.ini: the mod's")
     v, rlog = shadow_run('rigbad', 0, 'decal', night, mod_files={sunlight: rig[:-3]})
     check("isn't a light rig GraphicsUpgrade can read; baked terrain light as BtS's" in rlog and
           abs(v.get('lit', 0) - 173 * scale) <= 4, f"a truncated SunLight.nif: BtS's baked light ({v.get('lit')})")
@@ -1229,6 +1273,58 @@ def main():
                         ff='tex', files={**listed, 'Assets/Art/other.dds': grey_dds[:-4] + struct.pack('<I', 0xFF505050)})
     check(near(rgb, (133, 115, 98)) and ok, f'GroundLitTextures: the texture listed on a second line counts too -> {rgb}, '
           f'expected (133, 115, 98)')
+    # Ships' sails: BtS draws them lit but with no light on, at their texture's colour (64), whatever the light. They
+    # take the terrain's change of light, as the roads do: at night (the effects' night colours, the sun 45 degrees
+    # up) red (30 + 60 x 0.707) / (89 + 246 x 0.700), green (35 + 70 x 0.707) / (103 + 239 x 0.700), blue as the roads.
+    night_sail = ('[lighting groups]\nTerrainSun=60,70,90\nTerrainAmbient=30,35,50\n[lighting]\nEnabled=1\n'
+                  '[shadows]\nSunDirection=-1,0,-1\n')
+    sail_scale = [(a + s * 0.70711) / (ba + bs * 0.700134)
+                  for a, s, ba, bs in ((30, 60, 89, 246), (35, 70, 103, 239), (50, 90, 133, 222))]
+    rgb, ok = light_run('ff_sail', night_sail, ff='tex', parts='sail')
+    expect = tuple(round(64 * k) for k in sail_scale)
+    # ...and with the terrain lit as BtS baked it (its colours, and the sun where it baked it), exactly as BtS
+    rgb_day, ok_day = light_run('ff_sail_bts', '[lighting groups]\nTerrainSun=246,239,222\nTerrainAmbient=89,103,133\n'
+                                '[lighting]\nEnabled=1\n', ff='tex', parts='sail')
+    check(near(rgb, expect) and ok and rgb_day == (64, 64, 64) and ok_day,
+          f"ships' sails (lit, no light on) take the terrain's change of light: at night {rgb}, expected {expect}; "
+          f"as baked {rgb_day} = (64, 64, 64); texture stages and texture factor restored")
+    # The same sails drawn with TCiv4MechNonShader's stage 0, the team colour through the texture factor: the change of
+    # light goes through the material instead, with the same result.
+    rgb, ok = light_run('ff_sail_tf', night_sail, ff='tex', parts='sailtf')
+    check(near(rgb, expect, 3) and ok, f"sails whose stages use the texture factor (team colour) take the terrain's change "
+          f"of light too: at night {rgb}, expected {expect}; material, stages and texture factor restored")
+    # A ship drawn with TCiv4MechNonShader: lit (light 11 on), but no stage reads the lit colour, so BtS shows its
+    # texture's colour (64) whatever the light. One more stage multiplies by it, as BtS's shader version lights ships:
+    # 64 x (global ambient 16,32,48 + MechAmbient 20 + MechSun 100, the triangle facing the light, + emissive 0.1).
+    mech = '[lighting groups]\nMechSun=100,100,100\nMechAmbient=20,20,20\n[lighting]\nEnabled=1\nMatchShadowDirection=0\n'
+    rgb, ok = light_run('ff_nonshader', mech, ff='tex', parts='nonshader')
+    expect_mech = tuple(round(64 * (a + 120 + 25.5) / 255) for a in (16, 32, 48))
+    rgb_off, ok_off = light_run('ff_nonshader_off', '[lighting]\nEnabled=0\n', ff='tex', parts='nonshader')
+    check(near(rgb, expect_mech) and ok and rgb_off == (64, 64, 64) and ok_off,
+          f"a ship drawn with TCiv4MechNonShader takes the light: {rgb}, expected {expect_mech}; with the lighting off as "
+          f"BtS {rgb_off}, expected (64, 64, 64); stages restored")
+    # With the Mech colours set, sails (no light on) are lit as BtS's shader lights ships instead, by a light of our
+    # own: 64 x (global ambient 16,32,48 + MechAmbient 20 + MechSun 100 x 0.700 (the shadows' sun on the upward-facing
+    # triangle) + emissive 0.1), with or without the team colour in the texture factor.
+    expect_sail = tuple(round(64 * (a + 20 + 100 * 0.700134 + 25.5) / 255) for a in (16, 32, 48))
+    for parts in ('sail', 'sailtf'):
+        rgb, ok = light_run('ff_' + parts + '_mech', mech, ff='tex', parts=parts)
+        check(near(rgb, expect_sail) and ok, f"sails ({parts}) with the Mech colours set lit as the shader lights ships: "
+              f"{rgb}, expected {expect_sail}; light, normalising, material and stages restored")
+    # A glowing model (emissive 1, as BtS's wheat and silk) under the game's own light (sun 0.5, ambient 16,32,48), which
+    # BtS shows at its texture's colour (64) at any hour: its glow takes the terrain's change of light, as the sails do,
+    # so at night it's 64 x (glow + sun + ambient); as baked, or with EmissiveFollowsLight=0, as BtS.
+    rgb, ok = light_run('ff_glow', night_sail, ff='tex', parts='glow')
+    glog = open(os.path.join(TEST, 'light_ff_glow', 'out', 'test_proxy', 'session.log'), encoding='latin-1').read()
+    expect = tuple(round(64 * min(1.0, k + 0.5 + a / 255)) for k, a in zip(sail_scale, (16, 32, 48)))
+    rgb_bts, ok_bts = light_run('ff_glow_bts', '[lighting groups]\nTerrainSun=246,239,222\nTerrainAmbient=89,103,133\n'
+                                '[lighting]\nEnabled=1\n', ff='tex', parts='glow')
+    rgb_off, ok_off = light_run('ff_glow_off', night_sail.replace('Enabled=1\n', 'Enabled=1\nEmissiveFollowsLight=0\n'),
+                                ff='tex', parts='glow')
+    check(near(rgb, expect) and ok and 'EmissiveFollowsLight' in glog and rgb_bts == (64, 64, 64) and ok_bts and
+          rgb_off == (64, 64, 64) and ok_off,
+          f"a glowing model's emissive follows the terrain's change of light: at night {rgb}, expected {expect}; as "
+          f"baked {rgb_bts} and with EmissiveFollowsLight=0 {rgb_off}, expected (64, 64, 64); material restored")
     # Just after a unit's blob, a model counts as that unit's part; listed, it keeps the Building light and the sum.
     unit_blob = grey_dds[:-4] + struct.pack('<I', 0xFF808080)
     rgb, ok = light_run('ff_ground_unit', hot + 'GroundLitTextures=Art\\rock.dds\n[shadows]\nEnabled=1\n'
@@ -1318,6 +1414,12 @@ def main():
               f"painted tree shadows hidden while sun shadows are on ({ps_on.get('lit')} = bare ground "
               f"{shadow['on'].get('lit')}; shadows off: drawn, {ps_off.get('lit')}); trees themselves unchanged "
               f"({tr_on.get('lit')} = {unlit})")
+        # Trees in a hill's shadow are darkened as the ground there is (Darkness 0.5); beyond it, unchanged.
+        th, thlog = shadow_run('trees', 1, 'treeridge')
+        check(abs(th.get('treesun', 0) - unlit) <= 2 and abs(th.get('treehill', 0) - unlit * 0.5) <= 3 and
+              "trees take the hills' shadows" in thlog and th.get('restored') == 1 and th['released'],
+              f"trees in a ridge's shadow darkened as the ground there ({th.get('treehill')}, expected "
+              f"{unlit * 0.5:.0f}); beyond it unchanged ({th.get('treesun')} = {unlit}); the game's shaders restored")
     else:
         print(f'  skip  tree checks: BtS tree shaders not found under {BTS}')
 
@@ -1727,6 +1829,15 @@ def main():
           f"hills cast shadows: the ground behind a ridge is shaded ({h_on.get('hill')}), the sunny side isn't "
           f"({h_on.get('lit')})")
     check(no_hill is not None and abs(no_hill - 161) <= 2, f'HillShadows=0: no hill shadow ({no_hill})')
+    # A caster the terrain hides from the sun (a forest beyond a peak) casts nothing: the coverage has no depth, so its
+    # shadow would land on the sunlit face in front of it, up to the peak. The casters are depth-tested against the
+    # terrain's depth from the sun: the east face where its shadow would land (300,0) is as bright as beside it.
+    b_on, blog = shadow_run('hidden', 1, 'behind')
+    check(b_on.get('behindref', 0) > 100 and abs(b_on.get('behind', 0) - b_on.get('behindref', 0)) <= 2 and
+          b_on.get('restored') == 1 and b_on['released'] and
+          "the terrain drawn into the sun camera's depth" in blog,
+          f"a unit behind a ridge from the sun casts nothing on the ridge's sunlit face ({b_on.get('behind')}, beside "
+          f"it {b_on.get('behindref')}); game state restored")
 
     # The pass's shortcut (hill_tops.h): each block of cells' highest height, so the beams stop above the highest
     # ground they can reach from the area in view. It changes nothing: the mask (traced) is the same to the byte as
@@ -1854,17 +1965,60 @@ def main():
         # middle of the sky texture's painted sun (alpha 1) into the camera: the river's sun (0.6) at RiverGlint=128 added
         # as the sea adds it, in squared colours (and times the fog of war, 0xE6).
         # RiverGlint=0 (or the view not lined up, as in the checks above): as BtS draws it.
-        rg, rglog = shadow_run('glint', 0, 'river1', '[water]\nEnabled=1\nGlintFollowsSun=1\n', sun='0,0,-1')
-        rg0, _ = shadow_run('glint0', 0, 'river1', '[water]\nEnabled=1\nGlintFollowsSun=1\nRiverGlint=0\n', sun='0,0,-1')
+        # Places in the river atlas, from the flow map: the middle of a channel, and a sand island (no water, with water
+        # on both sides of it).
+        flow_h = open(os.path.join(ROOT, 'src', 'river_flow.h')).read()
+        fw, fh = (int(re.search(rf'kRiverFlow{k} = (\d+)', flow_h).group(1)) for k in ('Width', 'Height'))
+        texels = [int(v) for v in re.findall(r'\d+', flow_h[flow_h.index('g_riverFlow[] = {'):])]
+
+        def water_at(x, y):
+            return texels[(y * fw + x) * 4 + 3]
+
+        def spot(middle, sides):
+            for y in range(4, fh - 4):
+                for x in range(4, fw - 4):
+                    if x % 32 in range(8, 24) and y % 32 in range(8, 24) and all(
+                            water_at(x + i, y + j) == middle for i in (-1, 0, 1) for j in (-1, 0, 1)) and (
+                            not sides or (max(water_at(x - i, y) for i in range(2, 7)) == 255 and
+                                          max(water_at(x + i, y) for i in range(2, 7)) == 255)):
+                        return f'{(x + 0.5) / fw},{(y + 0.5) / fh}'
+        on_water, on_sand = spot(255, False), spot(0, True)
+        glint_ini = '[water]\nEnabled=1\nGlintFollowsSun=1\n'
+        rg, rglog = shadow_run('glint', 0, 'river1', glint_ini, sun='0,0,-1', river_normal='ripples', river_uv=on_water)
+        rg0, _ = shadow_run('glint0', 0, 'river1', glint_ini + 'RiverGlint=0\n', sun='0,0,-1', river_normal='ripples',
+                            river_uv=on_water)
         expect_g = round(255 * ((0xE6 / 255 * 0x80 / 255 * 0.8) ** 2 + 0.6 ** 2 * 0xE6 / 255) ** 0.5)
         check(abs(rg.get('lit', 0) - expect_g) <= 4 and abs(rg0.get('lit', 0) - 92) <= 3 and rg.get('restored') == 1 and
               rg['released'],
               f'the glint off the river where it mirrors the sun into the view (blue {rg.get("lit")}, expected '
               f'{expect_g}); RiverGlint=0: none ({rg0.get("lit")}, BtS 92)')
+        # Only the water glints, not the sand banks and islands drawn with it: with the ripples swaying or still.
+        still = glint_ini + 'RiverShimmer=0\n'
+        sand = [shadow_run('glintsand', 0, 'river1', ini, sun='0,0,-1', river_normal=normal, river_uv=on_sand)[0].get('lit', 0)
+                for ini, normal in ((glint_ini, 'ripples'), (still, 'ripples'))]
+        wet, _ = shadow_run('glintstill', 0, 'river1', still, sun='0,0,-1', river_normal='ripples', river_uv=on_water)
+        check(on_water and on_sand and all(abs(v - 92) <= 3 for v in sand) and abs(wet.get('lit', 0) - expect_g) <= 4,
+              f"no glint on the rivers' sand (swaying, still: {sand}, BtS 92); on the water with "
+              f"RiverShimmer=0 too ({wet.get('lit')})")
         # The ripples sway along the channel (RiverShimmer, 3 texels by default): the flow map made and used. Here the
-        # river's texture coordinates sit at the atlas' corner, off any channel, so the colour above isn't moved.
+        # normal map is flat round the spot the river shows, so the colour above isn't moved.
         check('their ripples sway along the channels, 3 texels each way (flow map 128x256)' in rglog,
               "the rivers' ripples sway along the channels (flow map made)")
+        check('rivers: normal map 128x256 has ripples' in rglog, "a rippled river normal map keeps its own ripples' glint")
+        # BtS's own river normal map is flat and tilted (123,125,255), and each river piece turns that tilt its own way:
+        # mirrored off it, the glint was one bright sheet, cut off where two pieces meet. A flat map gets no glint: with
+        # the tilt either way, and the sun where one of them would mirror it and the other not, each piece is drawn as
+        # with RiverGlint=0.
+        flat = []
+        for normal in ('7B7DFF', '8482FF'):
+            for sun_way in ('0.0705,0.0392,-0.9967', '0.0705,-0.0392,-0.9967', '-0.0705,0.0392,-0.9967'):
+                runs = [shadow_run('flat', 0, 'river1', glint_ini + ini, sun=sun_way, river_normal=normal,
+                                   river_uv=on_water) for ini in ('', 'RiverGlint=0\n')]
+                ok = all(v['released'] and v.get('restored') == 1 for v, _ in runs) and \
+                    'rivers: normal map 128x256 is flat (variation 0.0 of 255): no glint' in runs[0][1]
+                flat.append((runs[0][0].get('lit'), runs[1][0].get('lit')) if ok else (-1, 1))
+        check(all(a == b for a, b in flat),
+              f"river pieces with BtS's flat normal map, tilted either way: no glint, as with RiverGlint=0 {flat}")
 
     print('older (non-Steam) BtS builds:')
     # Their terrain shader names its base texture TerrainBase0, and their unit shaders take the model's own bones
@@ -1892,13 +2046,13 @@ def main():
         print('  skip  older build\'s tree and river shaders: set GU_BTS_OLD_SHADERS to its Shaders folder')
 
     print('water:')
-    # The water textures as packaged (textures/, as a GraphicsUpgrade folder next to each test DLL).
-    water_assets = os.path.join(ROOT, 'textures')
+    # The water textures as packaged (WATER_ART next to each test DLL), or where 1.0.4 and earlier had them.
+    water_assets = os.path.join(ROOT, 'Assets', 'art', 'GraphicsUpgrade')
 
-    def install_water(folder, normal_name='water_normal.dds'):
-        os.makedirs(os.path.join(folder, 'GraphicsUpgrade'), exist_ok=True)
+    def install_water(folder, normal_name='water_normal.dds', where=WATER_ART):
+        os.makedirs(os.path.join(folder, where), exist_ok=True)
         for fn, to in (('water_normal.dds', normal_name), ('water_env.dds', 'water_env.dds')):
-            shutil.copyfile(os.path.join(water_assets, fn), os.path.join(folder, 'GraphicsUpgrade', to))
+            shutil.copyfile(os.path.join(water_assets, fn), os.path.join(folder, where, to))
 
     if not os.path.exists(os.path.join(water_assets, 'water_env.dds')):
         print(f'  skip  water textures not in {water_assets}')
@@ -1983,7 +2137,7 @@ def main():
             shutil.copyfile(DLL, os.path.join(sdir, 'd3d9.dll'))
             install_water(sdir)
             for src, name in (extra_files or []):
-                shutil.copyfile(src, os.path.join(sdir, 'GraphicsUpgrade', name))
+                shutil.copyfile(src, os.path.join(sdir, WATER_ART, name))
             with TestIni(os.path.join(sdir, 'GraphicsUpgrade.ini')) as f:
                 f.write(f'[general]\nOutputDir={os.path.join(sdir, "out")}\nGames=*\n[water]\nEnabled=1\n'
                         f'{water_ini}[shadows]\nSunDirection={sun or "-1,0,-1"}\n'
@@ -2009,7 +2163,7 @@ def main():
                   f'(frame {same_sum} vs {base_sum})')
             # Caustics: the bundled textures from the GraphicsUpgrade folder load (no terrain here, so no
             # shore is known and the picture is the glint's alone).
-            files = [(os.path.join(ROOT, 'textures', fn), fn) for fn in ('water_caustics1.dds', 'water_caustics2.dds')]
+            files = [(os.path.join(water_assets, fn), fn) for fn in ('water_caustics1.dds', 'water_caustics2.dds')]
             (tex_sum, _), tlog, tout = shore_run('textures', 'GlintFollowsSun=1\nCaustics=1\n', painted, files)
             check('shoreline and shallow water ready' in tlog and 'shore not read yet or off' in tlog and
                   abs(tex_sum - base_sum) <= base_sum * 0.001 and 'final refs device 0, d3d 0' in tout,
@@ -2026,7 +2180,7 @@ def main():
         # lighting, Colonization's own.
         def water_sun(label, light, water='', numbered=0, nm=(), mod_ini=None):
             """water: more [water] keys (a second [water] section would be ignored); numbered: that many
-            water_normal_1.dds, _2... (copies of water_normal.dds) in the GraphicsUpgrade folder too, those numbered
+            water_normal_1.dds, _2... (copies of water_normal.dds) beside it too, those numbered
             in nm marked DXT5nm (DDPF_NORMAL); mod_ini: a mod's GraphicsUpgrade.ini (run with mod=...)."""
             sdir = os.path.join(TEST, 'water_sun_' + label)
             if os.path.isdir(sdir):
@@ -2038,7 +2192,7 @@ def main():
                 data = bytearray(open(os.path.join(water_assets, 'water_normal.dds'), 'rb').read())
                 if i in nm:
                     data[83] |= 0x80  # the pixel format's flags (offset 80): DDPF_NORMAL
-                with open(os.path.join(sdir, 'GraphicsUpgrade', f'water_normal_{i}.dds'), 'wb') as f:
+                with open(os.path.join(sdir, WATER_ART, f'water_normal_{i}.dds'), 'wb') as f:
                     f.write(data)
             with TestIni(os.path.join(sdir, 'GraphicsUpgrade.ini')) as f:
                 f.write(f'[general]\nOutputDir={os.path.join(sdir, "out")}\nGames=*\n[water]\nEnabled=1\n'
@@ -2211,32 +2365,41 @@ def main():
               f"the map shows the sea resource from the game's own draw after the water, untouched (pixel "
               f"{ms.group(2) if ms else '?'})")
 
-        # Bundled files only (as in the release package: a GraphicsUpgrade folder next to the DLL): the water must be
-        # ours. Then none: BtS water left alone.
-        for label, bundle in (('bundled', True), ('oldname', True), ('none', False)):
+        # Bundled files only (as in the release package): the water must be ours, with AssetOverrides=0 too. Then as
+        # 1.0.x had them (in GraphicsUpgrade itself, the normal map under two names), and in both places: the new one
+        # first. Then none: BtS water left alone.
+        gu = 'GraphicsUpgrade'
+        for label, places, normal, says in (
+                ('bundled', [(WATER_ART, 'water_normal.dds')], os.path.join(WATER_ART, 'water_normal.dds'),
+                 'bundled GraphicsUpgrade\\Assets\\Art\\GraphicsUpgrade used (as in the release package)'),
+                ('overridesoff', [(WATER_ART, 'water_normal.dds')], os.path.join(WATER_ART, 'water_normal.dds'),
+                 'and with AssetOverrides=0, which is for files that replace the game\'s'),
+                ('both', [(WATER_ART, 'water_normal.dds'), (gu, 'water_normal.dds')],
+                 os.path.join(WATER_ART, 'water_normal.dds'), 'and before any left in the GraphicsUpgrade folder itself'),
+                ('oldplace', [(gu, 'water_normal.dds')], os.path.join(gu, 'water_normal.dds'),
+                 'a 1.0.4 GraphicsUpgrade folder (the textures in the folder itself) still works'),
+                ('oldname', [(gu, 'water_001.dds')], os.path.join(gu, 'water_001.dds'),
+                 'a 1.0.x GraphicsUpgrade folder (the normal map under its old name, water_001.dds) still works'),
+                ('none', [], None, 'no bundled files: BtS water left alone, logged')):
             bdir = os.path.join(TEST, 'water_' + label)
             bout = os.path.join(bdir, 'out')
             if os.path.isdir(bdir):
                 shutil.rmtree(bdir)
             os.makedirs(os.path.join(bdir, 'GraphicsUpgrade'))
             shutil.copyfile(DLL, os.path.join(bdir, 'd3d9.dll'))
-            if bundle:
-                install_water(bdir, 'water_001.dds' if label == 'oldname' else 'water_normal.dds')
+            for where, normal_name in places:
+                install_water(bdir, normal_name, where)
             with TestIni(os.path.join(bdir, 'GraphicsUpgrade.ini')) as f:
-                f.write(f'[general]\nOutputDir={bout}\nGames=*\n[water]\nEnabled=1\n')
+                f.write(f'[general]\nOutputDir={bout}\nGames=*\nAssetOverrides={int(label != "overridesoff")}\n'
+                        f'[water]\nEnabled=1\n')
             bres = run([os.path.join(TEST, 'test_proxy.exe'), os.path.join(bdir, 'd3d9.dll'), 'water'])
             blog = open(os.path.join(bout, 'test_proxy', 'session.log'), encoding='latin-1').read()
             mb = re.search(r'WATER pixel=([0-9a-f]{8})', bres)
             magenta = bool(mb) and (int(mb.group(1), 16) & 0xFFFFFF) == 0xFF00FF
-            if label == 'oldname':
-                check(not magenta and 'water: textures from ' + os.path.join(bdir, 'GraphicsUpgrade', 'water_001.dds') in blog,
-                      'a 1.0.x GraphicsUpgrade folder (the normal map under its old name, water_001.dds) still works')
-            elif bundle:
-                check(not magenta and 'water: textures from ' + os.path.join(bdir, 'GraphicsUpgrade', 'water_normal.dds') in blog,
-                      'bundled GraphicsUpgrade folder used (as in the release package)')
+            if normal:
+                check(not magenta and 'water: textures from ' + os.path.join(bdir, normal) + ',' in blog, says)
             else:
-                check(magenta and 'water: textures not found' in blog,
-                      'no bundled files: BtS water left alone, logged')
+                check(magenta and 'water: textures not found' in blog, says)
             check('final refs device 0, d3d 0' in bres, f'device and Direct3D fully released ({label})')
 
         # Water on models ([water] SurfaceTextures): a pool-like fixed-function quad (green, the texture's alpha)
@@ -2296,11 +2459,11 @@ def main():
               'an ordinary setting written twice: the log says only the first line counts')
 
         # A mod's own water textures, each on its own: water_env.dds packed in an FPK under Assets\Art\GraphicsUpgrade,
-        # water_normal.dds from the bundled folder.
+        # water_normal.dds from the bundled folder, though that has both.
         env = open(os.path.join(water_assets, 'water_env.dds'), 'rb').read()
         _, ok, mlog = surface_run('modart', 15, listed, mod_files={
             'Assets/Mod0.FPK': fpk_bytes({'art\\graphicsupgrade\\water_env.dds': env})})
-        check(ok and re.search(r'water: textures from .*surface_modart\\GraphicsUpgrade\\water_normal\.dds, '
+        check(ok and re.search(r'water: textures from .*surface_modart\\GraphicsUpgrade\\Assets\\Art\\GraphicsUpgrade\\water_normal\.dds, '
                                r'.*surface_modart\\Mods\\TestMod\\Assets\\Mod0\.FPK', mlog) is not None,
               "a mod's water_env.dds from its Assets\\Art\\GraphicsUpgrade (in an FPK) with the bundled water_normal.dds")
 

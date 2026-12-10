@@ -27,6 +27,7 @@ static void Init()
     LoadConfig();
     Log::Init();
     StartWatchdog();
+    ApplyAssetOverrides();
     ApplyTerrainPatch();
     ApplyTileSets();
     ApplyLandBlends();

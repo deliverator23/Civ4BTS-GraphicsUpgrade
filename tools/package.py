@@ -10,14 +10,14 @@ files, in a GraphicsUpgrade-<version> folder; the zip's name stays the same so t
   GraphicsUpgrade.md     README.md: what it does, how to install it and the settings
   GraphicsUpgrade-Modding.md  MODDING.md: fitting GraphicsUpgrade to a mod
   presets/               [lighting] sections: BtS's own, a warm fixed light, a day-night cycle
-  GraphicsUpgrade/       the water textures: water_normal.dds (normal map), water_env.dds (environment cube),
-                         water_caustics1.dds and water_caustics2.dds (caustics); day-night.png, the day-night
-                         cycle's colours ([lighting] LightCycleImage)
-  CustomAssets/          art the game loads itself: coast waves (art/terrain/waves) and a rippled river normal map
-                         (art/terrain/routes/rivers), from CustomAssets/ here
+  GraphicsUpgrade/       day-night.png, the day-night cycle's colours ([lighting] LightCycleImage)
+  GraphicsUpgrade/Assets/  Assets/ here. Art the game loads in place of its own and mods' (src/asset_overrides.h): coast
+                         waves (art/terrain/waves) and a rippled river normal map (art/terrain/routes/rivers). And the
+                         water's textures (art/GraphicsUpgrade): water_normal.dds (normal map), water_normal_1.dds
+                         and _2 (more looks for the waves, [water] NormalMapToggleKey), water_env.dds
+                         (environment cube), water_caustics1.dds and water_caustics2.dds (caustics)
 
-To install, copy the folder's contents into the Beyond the Sword folder, except CustomAssets, whose contents go into
-the player's My Games\Beyond the Sword\CustomAssets.
+To install, copy the folder's contents into the Beyond the Sword folder.
 """
 import hashlib
 import re
@@ -28,8 +28,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# In the GraphicsUpgrade folder: the water's textures and the day-night colours (from textures/).
-SHIPPED_TEXTURES = ('water_normal.dds', 'water_env.dds', 'water_caustics1.dds', 'water_caustics2.dds', 'day-night.png')
+# In the GraphicsUpgrade folder itself: the day-night colours (from textures/). Other art is in Assets/.
+SHIPPED_TEXTURES = ('day-night.png',)
 
 
 def version():
@@ -62,7 +62,7 @@ def main():
         shutil.copyfile(p, pkg / 'presets' / p.name)
     for fn in SHIPPED_TEXTURES:
         shutil.copyfile(ROOT / 'textures' / fn, pkg / 'GraphicsUpgrade' / fn)
-    shutil.copytree(ROOT / 'CustomAssets', pkg / 'CustomAssets')
+    shutil.copytree(ROOT / 'Assets', pkg / 'GraphicsUpgrade' / 'Assets')
 
     files = sorted(p for p in pkg.rglob('*') if p.is_file())
     zip_path = dist / 'GraphicsUpgrade.zip'

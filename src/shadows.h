@@ -1,10 +1,13 @@
 // Sun shadows, the way Colonization makes them: a projected shadow texture, not a depth-compare shadow map.
-//   1. Once per frame, an orthographic sun camera is placed over the area the main camera looks at (centre where
-//      the view meets the ground; snapped to whole texels so shadows don't shimmer as the camera moves).
+//   1. Once per frame, a sun camera is placed over the area the main camera looks at (centre where the view meets
+//      the ground): everything projected along the sun onto the ground, the texture laid on the ground along the map's
+//      axes and snapped to whole texels, so shadows don't shimmer as the camera pans or the light cycle moves the sun.
 //   2. Every caster drawn into the main scene (units and animals, ships including their fixed-function parts, and
 //      trees, buildings) is redrawn straight after the game's draw from the sun camera into a coverage texture,
 //      using the game's own shaders: alpha (red for buildings, which have their own darkness) is written with a MAX
-//      blend, so coverage = the caster's opacity.
+//      blend, so coverage = the caster's opacity. The coverage has no depth, so each terrain draw is also drawn into a
+//      depth buffer from the sun (DrawSunDepth) and the casters are depth-tested against it: what the terrain hides
+//      from the sun (a forest beyond a peak) casts nothing, rather than shading the sunlit slope in front of it.
 //   3. Before Present, the coverage is blurred into the shadow texture (our shadow_blur.hlsl).
 //   4. BtS draws terrain before units, so each frame's terrain is drawn with our terrain_shadow.hlsl (BtS's terrain
 //      shading plus the shadow lookup) using the previous frame's shadow texture and sun matrix. Both are in world
@@ -73,6 +76,10 @@ public:
     // sky texture with the painted sun, the turn that puts it where the sun's glint is now and how bright the glint is
     // (Water::GlintSky; null texture: no glint). Either takes rivers through our shader with the shadows off too.
     const float* riverSun = nullptr;
+    // River_Shader P0 (the floodplain, which BtS draws unlit), set before each draw: the terrain's change of light
+    // (Lighting::DecalLight, as the roads take), or null (as BtS). Set, it takes floodplains through our shader with
+    // the shadows off too.
+    const float* floodLight = nullptr;
     int riverGlint = 0;
     std::function<IDirect3DBaseTexture9*(const float* viewProj, float rot[12], float& fade)> glintSky;
     // And how far their ripples sway back and forth along the channel, in texels of the river normal map (0 = still).
@@ -168,16 +175,30 @@ private:
     void SetDetailNormals(bool lit);
     // River_Shader P1's additions (river_shadow.hlsl): its light vector from riverSun (VS c12), the camera (VS c24),
     // the glint's colour and turn (PS c12-c15) and the sky texture (s5), the ripples' sway (PS c16-c17) and the flow
-    // map (s3); and the normal map (s0) read with mipmaps.
+    // map (s3); and the normal map (s0) read with mipmaps. No glint off a normal map without ripples.
     void SetRiverConstants();
+    // Whether a river normal map has ripples in its channels (worked out once and kept with the texture). One that can't
+    // be read counts as flat (no glint).
+    bool RiverRipples(IDirect3DTexture9* normals);
     // The flow map (src/river_flow.h), made on first use; null if it can't be.
     IDirect3DTexture9* RiverFlow();
     HRESULT DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps, const std::function<HRESULT()>& draw,
                          bool terrain);
+    // Right after a terrain draw (BtS's mtxWorld in VS c4-c6): draw it again into the sun depth (sun_depth.hlsl), which
+    // the casters' redraws are then depth-tested against, so what the terrain hides from the sun casts nothing.
+    void DrawSunDepth(const std::function<HRESULT()>& draw);
 
     IDirect3DDevice9* m_dev;
     IDirect3DTexture9* m_cast = nullptr;  // this frame's coverage (alpha)
     IDirect3DSurface9* m_castSurf = nullptr;
+    // The terrain's depth from the sun camera, the coverage's size (null if it can't be made: casters then aren't
+    // depth-tested), and whether this frame's terrain has been drawn into it.
+    IDirect3DSurface9* m_sunDepth = nullptr;
+    bool m_sunDepthTried = false;
+    bool m_sunDepthDrawn = false;
+    bool m_loggedSunDepth = false;
+    IDirect3DVertexShader9* m_sunDepthVs = nullptr;
+    IDirect3DPixelShader9* m_sunDepthPs = nullptr;
     IDirect3DTexture9* m_lit = nullptr;   // blurred coverage, used by the next frame's terrain
     IDirect3DSurface9* m_litSurf = nullptr;
     IDirect3DStateBlock9* m_blurState = nullptr;
@@ -250,6 +271,7 @@ private:
     IDirect3DPixelShader9* m_riverPs = nullptr;
     IDirect3DTexture9* m_riverFlow = nullptr;  // managed: kept over Reset
     bool m_riverFlowTried = false;
+    bool m_loggedFloodLight = false;
     DWORD m_riverStart = GetTickCount();
     IDirect3DVertexShader9* m_waterVs = nullptr;  // shadows on the water's surface
     IDirect3DPixelShader9* m_waterPs = nullptr;

@@ -14,10 +14,10 @@
 // sky light that tints the reflected sky (the light cycle dims it at night).
 //
 // Built a second time with SHORE defined (Shader Model 3), for the shoreline and shallow water:
-//   - the glint follows the sun: the sky's alpha (Colonization's painted sun) is looked up with the reflected view
+//   - the glint follows the sun: the sky's alpha (the painted sun) is looked up with the reflected view
 //     turned so that today's sun lands where the painted one is (mtxGlint);
 //   - caustics: sunlight shimmering on the sea floor near the coast, two scrolling layers of a caustic network
-//     (Civilization V's) brightening the sea floor's colour, fading out a plot and a half from land;
+//     brightening the sea floor's colour, fading out a plot and a half from land;
 //   - wave shading: the waves' faces lit by the glint's light, and sparkle on choppy facets around the glint.
 // Where the coast is comes from the shore texture (distance to land and depth, from the terrain's heights).
 

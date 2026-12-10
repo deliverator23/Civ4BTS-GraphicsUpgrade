@@ -36,18 +36,19 @@ Several settings pick out models or effects by the textures they're drawn with. 
 - GraphicsUpgrade looks in your mod's `Assets` first, then the game's (loose files or inside `.FPK` archives), and
   recognises the textures in game by their content, so it doesn't matter how the game loads them.
 - A list in your mod's file replaces the player's whole list, so repeat any default entries you still want (the unit
-  flags in `NoShadowTextures`, the oasis in `SurfaceTextures`, BtS's guide in `AreaBorderTextures`).
+  flags and the oasis in `NoShadowTextures`, the oasis' pool in `SurfaceTextures`).
 
 ```ini
 [shadows]
-NoShadowTextures=Art\Units\Flags; Art\Units\Flag\Medallions.dds
+NoShadowTextures=Art\Units\Flags; Art\Units\Flag\Medallions.dds; Art\Terrain\Features\Oasis\oasis2.dds
 NoShadowTextures=Art\Units\MyMarker\marker.dds
 ```
 
 ## Shadows
 
 **Models that shouldn't cast shadows.** `[shadows] NoShadowTextures` lists textures whose models cast no shadow:
-markers, glows, flags. By default these are the unit flags.
+markers, glows, flags. By default these are the unit flags and the oasis (BtS's oasis floats a little above the
+ground, and its shadow would show the gap).
 
 **Your own blob shadow.** If your mod replaces BtS's unit blob shadow (`Art\Units\01_UnitShadows\unit_shadows.dds`),
 your version is picked up automatically. With `[shadows] HideBlobShadows=1` (the default) the blobs are hidden while
@@ -57,16 +58,34 @@ the units cast real shadows.
 while the buildings cast real shadows (`[shadows] BuildingShadows=1`); it recognises them as black textures under the
 model. A painted shadow with bright colours in its see-through parts isn't taken for one, and stays.
 
+## Files GraphicsUpgrade replaces
+
+Files in the player's `Beyond the Sword\GraphicsUpgrade\Assets` folder are used in place of the game's and your mod's
+files of the same path, loose or in your `.FPK` files. It comes with coast waves (`art\terrain\waves\`: the
+`coastwave*.nif` models, `wave_base.dds` and `wave_crest.dds`) and a rippled river normal map
+(`art\terrain\routes\rivers\AllRiversNormal.dds`).
+
+If your mod has its own versions and should keep them, turn this off in your mod's `GraphicsUpgrade.ini`:
+
+```ini
+[general]
+AssetOverrides=0
+```
+
+The log says what was done, in a line starting `asset overrides:`.
+
 ## Water
 
 **Your own water textures.** Put `water_normal.dds` (the ripples' normal map) and/or `water_env.dds` (the sky the water
 reflects, with the sun's glint in its alpha) in your mod's `Assets\Art\GraphicsUpgrade\`, loose or packed in your
 `.FPK` files. Each one is looked for on its own, so you can ship just the one you change. A `GraphicsUpgrade` folder
 in your mod's folder works for these too, and there the normal map is also found under its old name, `water_001.dds`.
-The caustics (`water_caustics1.dds`, `water_caustics2.dds`) can be replaced from that folder.
+The caustics (`water_caustics1.dds`, `water_caustics2.dds`) can be replaced from the same places. Yours are used before
+the ones GraphicsUpgrade comes with, which are in `Beyond the Sword\GraphicsUpgrade\Assets\Art\GraphicsUpgrade\`.
 
-**More looks for the waves.** More normal maps can go in the same places, as `water_normal_1.dds`,
-`water_normal_2.dds` and so on (numbered from 1, without gaps). Each covers 1440 world units (8 plots) before it
+**More looks for the waves.** GraphicsUpgrade comes with two more normal maps, `water_normal_1.dds` and
+`water_normal_2.dds`. Yours can go in the same places as `water_normal.dds`: the same number replaces one of those, and
+`water_normal_3.dds` and so on add to them (numbered without gaps). Each covers 1440 world units (8 plots) before it
 repeats, where `water_normal.dds` covers 480. Ctrl+Shift+7 (`[water] NormalMapToggleKey`) cycles through them,
 `water_normal.dds` first, and `[water] NormalMap` picks the one the game starts with.
 
@@ -158,9 +177,15 @@ The normal map is the usual kind (DirectX): red along the texture's width, green
 It is used instead of the detail texture's light and dark areas, at `[textures] DetailNormalStrength` (1 = as made).
 The log lists which detail textures have one.
 
-**The settler's city-site guide.** `[textures] AreaBorderTextures` lists the guide's textures (BtS's
-`Art\Terrain\PlotTextures\AreaBorder.dds` by default). If your mod draws the guide with its own texture, list it there,
-with BtS's if your mod still uses that too, so the guide lies on the terrain.
+**The settler's city-site guide.** `[textures] AreaBorderTextures` lists the guide's textures, and the guide lies over
+the terrain's hills and valleys instead of flat beneath them. It's empty by default (BtS's flat guide). To lay the
+guide on your mod's terrain, list BtS's `Art\Terrain\PlotTextures\AreaBorder.dds`, or your own guide texture if your
+mod draws it with one (with BtS's as well if your mod still uses that too):
+
+```ini
+[textures]
+AreaBorderTextures=Art\Terrain\PlotTextures\AreaBorder.dds
+```
 
 ## Experimental terrain features
 

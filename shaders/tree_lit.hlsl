@@ -19,6 +19,10 @@ float3 f3LightDir : register(c100);  // direction the light travels
 float3 f3LightSun : register(c101);
 float3 f3LightAmbient : register(c102);
 float4 f4TreeOptions : register(c103);  // x = 1: hide the painted tree shadows
+// Hill shadows on the trees (PSHills below; Lighting::Apply): the shadows' sun (the way it travels; the hill mask's,
+// which can differ from the trees' light direction) and the mask's mapping (world xy -> uv: x = scale, yz = offset).
+float3 f3HillSun : register(c104);
+float4 f4HillGrid : register(c105);
 
 struct VSIn
 {
@@ -35,6 +39,8 @@ struct VSOut
     float2 base : TEXCOORD0;
     float4 fow : TEXCOORD1;
     float4 kill : TEXCOORD2;
+    float2 hill : TEXCOORD3;  // where in the hill mask this point of the tree looks (PSHills; BtS's pixel shader
+                              // ignores it)
 };
 
 VSOut VSMain(VSIn i)
@@ -54,5 +60,29 @@ VSOut VSMain(VSIn i)
     o.kill.xy = lerp(pos.z + 80.0f, -1.0f, painted);
     float3 n = normalize(mul(i.normal, (float3x3)World));
     o.diffuse = float4(saturate(dot(n, -f3LightDir)) * f3LightSun + f3LightAmbient, 1);
+    // The hill mask says whether the ground at a spot sees the sun. A point h up the tree sees it if the ground where
+    // its sunbeam would land does (that beam passes through the point on its way down): look there, h along the sun
+    // from below it. So a crown over the edge of a peak's shadow is lit where it reaches out of it.
+    float ground = mul(float4(pos.xy, fHeightOffset0[index].x, 1), World).z;
+    float h = max(world.z - ground, 0);
+    float2 landing = world.xy + f3HillSun.xy * (h / max(-f3HillSun.z, 0.05f));
+    o.hill = landing * f4HillGrid.x + f4HillGrid.yz;
     return o;
+}
+
+// BtS's tree pixel shader (ps_1_1 10079b7af9336f5d: base x fog of war x colour, texkill t2), darkened by the hills'
+// shadows as the terrain is (terrain_shadow.hlsl): light x (1 - darkness x mask). Used in its place only while hill
+// shadows are on.
+sampler2D TreeBase : register(s0);
+sampler2D TreeFOWar : register(s1);
+sampler2D HillShadows : register(s6);  // a = shaded by hills (0..1); outside the ground it covers, 0
+float4 f4HillDarkness : register(c0);  // x = darkness
+
+float4 PSHills(float4 diffuse : COLOR0, float2 base : TEXCOORD0, float4 fow : TEXCOORD1, float4 kill : TEXCOORD2,
+               float2 hill : TEXCOORD3) : COLOR
+{
+    clip(kill.xyz);
+    float4 c = tex2D(TreeBase, base) * tex2D(TreeFOWar, fow.xy) * diffuse;
+    c.rgb *= 1 - f4HillDarkness.x * tex2D(HillShadows, hill).a;
+    return c;
 }

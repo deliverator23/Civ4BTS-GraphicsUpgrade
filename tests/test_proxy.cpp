@@ -45,6 +45,7 @@
 #include "water_vs.h"
 
 #include "../src/area_border_drape.h"
+#include "../src/asset_overrides.h"
 #include "../src/jigsaw.h"
 #include "../src/matrix.h"
 #include "../src/plot_stamps.h"
@@ -826,6 +827,14 @@ static int SeaScene(IDirect3DDevice9* dev, int frames)
 //   ridge            the same grid, flat but for a 300-high ridge along x = 0: with the sun going towards -x, the
 //                    ridge shades the ground at x = -250 (hill shadows); adds " hill=." (blue at (-250,0)) and " side=."
 //                    (blue at (-125,100), half way up the ridge's west face: slope 1.2)
+//   treeridge        the ridge's grid, with tree's patch over it 2 units up: the trees at (-250,0), in the ridge's
+//                    shadow, are darkened as the ground there is; adds " treehill=. treesun=." (blue at (-250,0) and
+//                    at (-400,0), beyond the shadow)
+//   behind           the same grid, flat but for a 500-high ridge along x = 250, its west face rising from x = 0: the
+//                    caster stands behind it from the sun (the ray towards the sun meets the west face at (100,0,200)),
+//                    as a forest beyond a peak. The coverage has no depth, so without the terrain's depth from the sun
+//                    its shadow would land on the sunlit east face at (300,0,400); adds " behind=. behindref=." (blue
+//                    there, and at (300,400) on the same face beside it)
 //   sunk             the same grid, flat at z = 150, over the caster: it's underground, so no shadow on its sunward
 //                    side; adds " sunk=." (blue at (50,0)). ground50: flat at z = 50, under the caster: it still
 //                    casts, onto (-50,0); adds " above=.". shallow: flat at z = 109, just over the caster: no shadow
@@ -996,13 +1005,15 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
     const bool river0 = wcscmp(overlay, L"river0") == 0, river1 = wcscmp(overlay, L"river1") == 0,
                symbol = wcscmp(overlay, L"symbol") == 0, fowDecal = wcscmp(overlay, L"decal") == 0 || symbol,
                uiDecal = wcscmp(overlay, L"overlay") == 0, decal = fowDecal || uiDecal, treeShadow = wcscmp(overlay, L"treeshadow") == 0,
-               tree = wcscmp(overlay, L"tree") == 0 || treeShadow,
+               treeRidge = wcscmp(overlay, L"treeridge") == 0,
+               tree = wcscmp(overlay, L"tree") == 0 || treeShadow || treeRidge,
                buildingWater = wcscmp(overlay, L"buildingwater") == 0,
-               building = wcscmp(overlay, L"building") == 0 || buildingWater, ridge = wcscmp(overlay, L"ridge") == 0,
+               building = wcscmp(overlay, L"building") == 0 || buildingWater, ridge = wcscmp(overlay, L"ridge") == 0 || treeRidge,
+               behind = wcscmp(overlay, L"behind") == 0,
                vanish = wcscmp(overlay, L"vanish") == 0, waterOverlay = wcscmp(overlay, L"water") == 0,
                sunk = wcscmp(overlay, L"sunk") == 0, ground50 = wcscmp(overlay, L"ground50") == 0,
                shallow = wcscmp(overlay, L"shallow") == 0,
-               slope = wcscmp(overlay, L"slope") == 0 || ridge || sunk || ground50 || shallow,
+               slope = wcscmp(overlay, L"slope") == 0 || ridge || behind || sunk || ground50 || shallow,
                wideMap = wcscmp(overlay, L"widemap") == 0, ultraMap = wcscmp(overlay, L"ultramap") == 0,
                sharedMap = wcscmp(overlay, L"sharedmap") == 0,
                fineMap = wcscmp(overlay, L"finemap") == 0 || wideMap || ultraMap || sharedMap,
@@ -1020,7 +1031,7 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
             for (int x = 0; x < 5; ++x)
             {
                 float wx = -500.0f + 250 * x, wy = -500.0f + 250 * y;
-                const float z = ridge ? (x == 2 ? 300.0f : 0.0f) : sunk ? 150.0f : ground50 ? 50.0f :
+                const float z = ridge ? (x == 2 ? 300.0f : 0.0f) : behind ? (x == 3 ? 500.0f : 0.0f) : sunk ? 150.0f : ground50 ? 50.0f :
                                 shallow ? 109.0f : 0.2f * wx;
                 const float v[7] = {wx, wy, z, x / 4.0f, 1 - y / 4.0f, x / 4.0f, 1 - y / 4.0f};
                 memcpy(verts[y * 5 + x], v, sizeof(v));
@@ -1118,6 +1129,11 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
         if (!solid(0xFF808080, &overlayTex[0]))
             return 1;
     }
+    // GU_TEST_RIVER_UV=u,v: where in the river atlas all of the river is (0,0 without it: off any channel).
+    float riverUv[2] = {};
+    wchar_t uvEnv[32] = {};
+    if (GetEnvironmentVariableW(L"GU_TEST_RIVER_UV", uvEnv, 32) > 0)
+        swscanf_s(uvEnv, L"%f,%f", &riverUv[0], &riverUv[1]);
     if (river0 || river1)
     {
         std::wstring dir = riverDir ? riverDir : L".";
@@ -1141,6 +1157,28 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
         if (!(river0 ? solid(0xFF606060, &overlayTex[0]) && solid(0xFFFFFFFF, &overlayTex[1])
                      : solid(0xFF8080FF, &overlayTex[0]) && solid(0xFF808080, &overlayTex[1])))
             return 1;
+        // GU_TEST_RIVER_NORMAL=RRGGBB: river1's normal map is flat, all that colour. ripples: 128x256, ripples all over
+        // it except round the spot the river here reads (GU_TEST_RIVER_UV), which stays 8080FF.
+        wchar_t normalEnv[16] = {};
+        if (river1 && GetEnvironmentVariableW(L"GU_TEST_RIVER_NORMAL", normalEnv, 16) > 0)
+        {
+            const bool ripples = wcscmp(normalEnv, L"ripples") == 0;
+            const DWORD flat = ripples ? 0xFF8080FF : 0xFF000000 | wcstoul(normalEnv, nullptr, 16);
+            overlayTex[0]->Release();
+            CHECK(dev->CreateTexture(128, 256, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &overlayTex[0], nullptr));
+            D3DLOCKED_RECT lr;
+            CHECK(overlayTex[0]->LockRect(0, &lr, nullptr, 0));
+            for (DWORD y = 0; y < 256; ++y)
+                for (DWORD x = 0; x < 128; ++x)
+                {
+                    const int dx = (static_cast<int>(x) - static_cast<int>(riverUv[0] * 128) + 192) % 128 - 64,
+                              dy = (static_cast<int>(y) - static_cast<int>(riverUv[1] * 256) + 384) % 256 - 128;
+                    const bool spot = abs(dx) < 8 && abs(dy) < 8;
+                    reinterpret_cast<DWORD*>(static_cast<uint8_t*>(lr.pBits) + y * lr.Pitch)[x] =
+                        ripples && !spot ? ((x + y) & 2 ? 0xFF9470FF : 0xFF6C90FF) : flat;
+                }
+            overlayTex[0]->UnlockRect(0);
+        }
     }
     if (decal && !solid(0xFF4080C0, &overlayTex[2]))
         return 1;
@@ -1216,7 +1254,7 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
         return reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(lr.pBits) + py * lr.Pitch)[px];
     };
     unsigned lit = 0, shadowed = 0, lit2 = 0, shadowed2 = 0, casterRed = 0, blobPixel = 0, partPixel = 0,
-             sunkPixel = 0, abovePixel = 0, shallowPixel = 0, farPixel = 0, buildingPixel = 0, paintedPixel = 0, overlayPixel = 0, hillPixel = 0, sidePixel = 0, footingPixel = 0;
+             sunkPixel = 0, abovePixel = 0, shallowPixel = 0, farPixel = 0, buildingPixel = 0, paintedPixel = 0, overlayPixel = 0, hillPixel = 0, sidePixel = 0, behindPixel = 0, behindRefPixel = 0, treeHillPixel = 0, treeSunPixel = 0, footingPixel = 0;
     int restored = 1, reset = 1;
     for (int f = 0; f < frames; ++f)
     {
@@ -1326,7 +1364,7 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
             // treeshadow: uv in the atlas's painted-shadow images (u 0.5-1, v 0.25-0.5), like BtS's tree shadow cards
             const float u = treeShadow ? 0.75f : 0.0f, v0 = treeShadow ? 0.375f : 0.0f;
             for (int v = 0; v < 6; ++v)
-                tq[v] = {corners[v][0], corners[v][1], 0, 0, 0, 1, 0, u, v0};
+                tq[v] = {corners[v][0], corners[v][1], treeRidge ? 2.0f : 0.0f, 0, 0, 1, 0, u, v0};
             const float rows[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
             float heights[64 * 4] = {};
             CHECK(dev->SetVertexShader(riverVs));
@@ -1341,11 +1379,17 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
             CHECK(dev->SetTexture(1, tex[1]));  // fog of war
             CHECK(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 2, tq, sizeof(TreeVertex)));
             IDirect3DVertexShader9* afterVs = nullptr;
+            IDirect3DPixelShader9* afterPs = nullptr;
+            IDirect3DBaseTexture9* after6 = nullptr;
             dev->GetVertexShader(&afterVs);
-            if (afterVs != riverVs)
+            dev->GetPixelShader(&afterPs);
+            dev->GetTexture(6, &after6);  // the hill mask the proxy binds for the trees: gone again
+            if (afterVs != riverVs || afterPs != riverPs || after6)
                 restored = 0;
-            if (afterVs)
-                afterVs->Release();
+            for (IUnknown* o : {static_cast<IUnknown*>(afterVs), static_cast<IUnknown*>(afterPs),
+                                static_cast<IUnknown*>(after6)})
+                if (o)
+                    o->Release();
             CHECK(dev->SetVertexShaderConstantF(0, vp, 4));  // the terrain's mtxWorldViewProj again
             CHECK(dev->SetVertexShaderConstantF(4, world, 3));
         }
@@ -1356,7 +1400,7 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
             const float corners[6][2] = {{-500, -500}, {-500, 500}, {500, 500}, {-500, -500}, {500, 500}, {500, -500}};
             for (int v = 0; v < 6; ++v)
             {
-                const float row[14] = {corners[v][0], corners[v][1], 0, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0, 0};
+                const float row[14] = {corners[v][0], corners[v][1], 0, riverUv[0], riverUv[1], 0, 0, 1, 0, 1, 0, 1, 0, 0};
                 memcpy(rq[v], row, sizeof(row));
             }
             const float world4[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -1367,6 +1411,9 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
             CHECK(dev->SetVertexShaderConstantF(4, world4, 4));
             CHECK(dev->SetVertexShaderConstantF(8, zero, 4));
             CHECK(dev->SetVertexShaderConstantF(12, zero, 2));
+            const float same[8] = {1, 0, 0, 0, 0, 1, 0, 0};
+            if (river1)
+                CHECK(dev->SetVertexShaderConstantF(10, same, 2));  // mtxBaseTextureMat: the uv as it is
             CHECK(dev->SetVertexShaderConstantF(river0 ? 14 : 12, light, 1));  // the effect preshader's light vector
             CHECK(dev->SetPixelShaderConstantF(0, diffuse, 1));
             CHECK(dev->SetPixelShaderConstantF(1, ambient, 1));
@@ -1760,6 +1807,10 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
             overlayPixel = pixel(lr, -300, -300) & 0xFF;
             hillPixel = pixel(lr, -250, 0) & 0xFF;
             sidePixel = pixel(lr, -125, 100) & 0xFF;
+            behindPixel = pixel(lr, 300, 0) & 0xFF;
+            behindRefPixel = pixel(lr, 300, 400) & 0xFF;
+            treeHillPixel = pixel(lr, -250, 0) & 0xFF;
+            treeSunPixel = pixel(lr, -400, 0) & 0xFF;
             footingPixel = pixel(lr, 340, 300) & 0xFF;
             sys->UnlockRect();
         }
@@ -1799,6 +1850,10 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
                footingPixel, reused);
     if (ridge)
         printf(" hill=%u side=%u", hillPixel, sidePixel);
+    if (treeRidge)
+        printf(" treehill=%u treesun=%u", treeHillPixel, treeSunPixel);
+    if (behind)
+        printf(" behind=%u behindref=%u", behindPixel, behindRefPixel);
     if (sunk)
         printf(" sunk=%u", sunkPixel);
     if (ground50)
@@ -1861,10 +1916,22 @@ static int ShadowScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, int fra
 // With parts (and blob): the model is also drawn before the blob, as the land is, and after the blob comes, for "weapon",
 // a mesh under a light of its own (diffuse 0.4), as a unit's rigid part, in place of the model; for "land" that mesh, then
 // the model on top; for "same" the model alone, as a unit's part in a game whose units share the land's light.
+// With "sail" (and tex, without blob): the model alone, as a ship's sails: vertex-blended (D3DVBF_0WEIGHTS), lighting
+// on but light 11 off, its colour the texture's alone (stage 0 SELECTARG1 texture), so BtS's colour is (64,64,64)
+// whatever the light.
+// With "sailtf": the same, but stage 0 is TCiv4MechNonShader's, the texture over the texture factor (team colour) by
+// its alpha (the texture's is 255, so (64,64,64) still). With "nonshader": that, with light 11 on (a ship drawn with
+// TCiv4MechNonShader: lit, but no stage reads the lit colour), so BtS's colour is (64,64,64) too.
+// With "glow" (and tex): the model alone, as with no parts, its material's emissive 1 (as some of BtS's resources), so
+// BtS's colour is (64,64,64) whatever the light.
 static int LightScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, bool ff, bool rt, bool screen, bool tex, bool blob,
                       const wchar_t* parts)
 {
     rt = rt || screen;
+    const bool glow = parts && wcscmp(parts, L"glow") == 0;
+    if (glow)
+        parts = nullptr;
+    const float emissive = glow ? 1.0f : 0.1f;
     std::vector<DWORD> code = Tokens(g_litVS, sizeof(g_litVS));
     IDirect3DVertexShader9* vs = nullptr;
     CHECK(dev->CreateVertexShader(code.data(), &vs));
@@ -1946,7 +2013,7 @@ static int LightScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, bool ff,
             material.Ambient = material.Diffuse;
             if (tex)
             {
-                material.Emissive.r = material.Emissive.g = material.Emissive.b = 0.1f;
+                material.Emissive.r = material.Emissive.g = material.Emissive.b = emissive;
                 CHECK(dev->SetTexture(0, grey));
                 CHECK(dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE));
                 CHECK(dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE));
@@ -1962,7 +2029,31 @@ static int LightScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, bool ff,
             CHECK(dev->LightEnable(11, TRUE));
             CHECK(dev->SetMaterial(&material));
             CHECK(dev->SetRenderState(D3DRS_AMBIENT, 0x00102030));
-            if (parts)
+            const bool nonShader = parts && wcscmp(parts, L"nonshader") == 0;
+            const bool sailTf = parts && wcscmp(parts, L"sailtf") == 0;
+            const bool sail = parts && (wcscmp(parts, L"sail") == 0 || sailTf || nonShader);
+            if (sail && tex)
+            {
+                if (!nonShader)
+                    CHECK(dev->LightEnable(11, FALSE));
+                CHECK(dev->SetRenderState(D3DRS_VERTEXBLEND, D3DVBF_0WEIGHTS));
+                if (sailTf || nonShader)
+                {
+                    // TCiv4MechNonShader's stage 0: the texture over the team colour (the texture factor) by its alpha.
+                    CHECK(dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_BLENDTEXTUREALPHA));
+                    CHECK(dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_TFACTOR));
+                }
+                else
+                    CHECK(dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1));
+                CHECK(dev->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE));
+                CHECK(dev->SetRenderState(D3DRS_LIGHTING, TRUE));
+                CHECK(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, triUv, 32));
+                CHECK(dev->SetRenderState(D3DRS_VERTEXBLEND, D3DVBF_DISABLE));
+                CHECK(dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE));
+                CHECK(dev->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE));
+                CHECK(dev->LightEnable(11, TRUE));
+            }
+            if (parts && !sail)
             {
                 CHECK(dev->SetRenderState(D3DRS_LIGHTING, TRUE));
                 CHECK(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, triUv, 32));
@@ -1975,7 +2066,7 @@ static int LightScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, bool ff,
                 CHECK(dev->SetTexture(0, grey));
             }
             CHECK(dev->SetRenderState(D3DRS_LIGHTING, TRUE));
-            if (parts && wcscmp(parts, L"same") != 0)
+            if (parts && !sail && wcscmp(parts, L"same") != 0)
             {
                 D3DLIGHT9 unitLight = sun;
                 unitLight.Diffuse.r = unitLight.Diffuse.g = unitLight.Diffuse.b = 0.4f;
@@ -1983,7 +2074,7 @@ static int LightScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, bool ff,
                 CHECK(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, triUv, 32));
                 CHECK(dev->SetLight(11, &sun));
             }
-            if (!parts || wcscmp(parts, L"weapon") != 0)
+            if (!sail && (!parts || wcscmp(parts, L"weapon") != 0))
             {
                 if (tex)
                     CHECK(dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, 1, triUv, 32));
@@ -2004,7 +2095,7 @@ static int LightScene(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS& pp, bool ff,
                 dev->GetMaterial(&m);
                 dev->GetRenderState(D3DRS_TEXTUREFACTOR, &factor);
                 dev->GetTextureStageState(1, D3DTSS_COLOROP, &op1);
-                if (m.Emissive.r != 0.1f || factor != 0xFF123456 || op1 != D3DTOP_DISABLE)
+                if (m.Emissive.r != emissive || factor != 0xFF123456 || op1 != D3DTOP_DISABLE)
                     restored = 0;
                 CHECK(dev->SetTexture(0, nullptr));
                 CHECK(dev->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1));
@@ -5131,6 +5222,158 @@ static int PlotStampsTest(const wchar_t* folder)
     return 0;
 }
 
+// [general] AssetOverrides (asset_overrides.h): the game's file lookup, its instructions put together from the pattern
+// with stand-ins for what it calls, run before and after the jump is written over its start.
+namespace OverrideTest
+{
+struct Catalogue
+{
+    int entry;             // what it returns for a path it has
+    const char* paths[3];
+};
+int g_asked[4];  // the catalogues asked by a lookup, in order
+int g_askedCount;
+
+int __cdecl Find(const Catalogue* catalogue, const char* path)
+{
+    if (g_askedCount < 4)
+        g_asked[g_askedCount++] = catalogue->entry;
+    for (const char* p : catalogue->paths)
+        if (p && strcmp(p, path) == 0)
+            return catalogue->entry;
+    return 0;
+}
+
+// As the game's: ECX the catalogue, EAX the path, EBX where the archive goes (or null).
+__declspec(naked) void FindThunk()
+{
+    __asm {
+        push eax
+        push ecx
+        call Find
+        add esp, 8
+        test ebx, ebx
+        je done
+        mov dword ptr [ebx], 77h
+    done:
+        ret
+    }
+}
+
+// The lookup at address code, called as the game does. kept: whether it left EBX, ESI and EDI alone.
+int Lookup(const void* code, const char* path, int* archive, bool& kept)
+{
+    int result = 0, b = 0, s = 0, d = 0;
+    __asm {
+        push ebx
+        push esi
+        push edi
+        mov ebx, 1111h
+        mov esi, 2222h
+        mov edi, path
+        mov eax, archive
+        mov ecx, code
+        call ecx
+        mov result, eax
+        mov b, ebx
+        mov s, esi
+        mov d, edi
+        pop edi
+        pop esi
+        pop ebx
+    }
+    kept = b == 0x1111 && s == 0x2222 && d == static_cast<int>(reinterpret_cast<intptr_t>(path));
+    return result;
+}
+
+int Run()
+{
+    namespace A = AssetOverrides;
+    const uint32_t kLook = 0x100, kAdd = 0x300, kFind = 0x500, kNew = 0x510, kMake = 0x520, kOther = 0x530, kList = 0x800,
+                   kFirst = 0x804, kOurs = 0x900, kSize = 0x1000;
+    auto* img = static_cast<uint8_t*>(VirtualAlloc(nullptr, kSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!img)
+        return 1;
+    memset(img, 0xcc, kSize);
+    const uint32_t base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(img));
+    auto put = [&](uint32_t at, uint32_t v) { memcpy(img + at, &v, 4); };
+    auto call = [&](uint32_t at, uint32_t to) { put(at + 1, to - (at + 5)); };
+    for (size_t i = 0; i < std::size(A::kLookup); ++i)
+        img[kLook + i] = static_cast<uint8_t>(A::kLookup[i]);
+    for (size_t i = 0; i < std::size(A::kAdd); ++i)
+        img[kAdd + i] = static_cast<uint8_t>(A::kAdd[i]);
+    for (uint32_t at : {0x10u, 0x5au})
+        put(kLook + at, base + kList);
+    put(kLook + 0x67, base + kFirst);
+    call(kLook + 0x4c, kFind);
+    call(kLook + 0x71, kFind);
+    call(kLook + 0x60, kOther);
+    for (uint32_t at : {0x07u, 0x34u, 0x3cu, 0x6du})
+        put(kAdd + at, base + kList);
+    call(kAdd + 0x42, kNew);
+    call(kAdd + 0x5c, kMake);
+    const std::vector<uint8_t> toFind =
+        A::Jump(base + kFind, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&FindThunk)));
+    memcpy(img + kFind, toFind.data(), toFind.size());
+
+    // BtS's catalogue, then a list of two: CustomAssets' and a mod's. Ours isn't in the list.
+    Catalogue bts = {1, {"art\\a.dds", "art\\b.dds", "art\\c.dds"}}, custom = {2, {"art\\a.dds", "art\\b.dds"}},
+              mod = {3, {"art\\a.dds"}}, ours = {9, {"art\\a.dds", "art\\new.dds"}};
+    const Catalogue* listed[2] = {&custom, &mod};
+    const void* list[4] = {nullptr, listed, listed + 2, listed + 2};
+    put(kList, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(list)));
+    put(kFirst, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&bts)));
+
+    A::Sites s;
+    const std::string why = A::Locate(img, 0, kList, s);
+    const bool located = why.empty() && s.lookup == kLook && s.find == kFind && s.allocate == kNew &&
+                         s.construct == kMake && s.list == base + kList;
+    std::vector<uint8_t> other(img, img + kSize);
+    A::Sites ignored;
+    other[kLook + 0x55] ^= 1;  // another build's code
+    const bool refusedOther = !A::Locate(other.data(), 0, kList, ignored).empty();
+    other.assign(img, img + kSize);
+    memcpy(&other[0x600], img + kLook, std::size(A::kLookup));  // in two places
+    const bool refusedTwice = !A::Locate(other.data(), 0, kList, ignored).empty();
+
+    bool keptAll = true;
+    int archive = 0;
+    auto look = [&](const char* path) {
+        bool kept = false;
+        g_askedCount = 0;
+        archive = -1;
+        const int entry = Lookup(img + kLook, path, &archive, kept);
+        keptAll = keptAll && kept;
+        return entry;
+    };
+    const bool before = look("art\\a.dds") == 3 && look("art\\b.dds") == 2 && look("art\\c.dds") == 1 &&
+                        look("art\\new.dds") == 0;
+    const std::vector<uint8_t> first = A::FirstLook(base + kOurs, base + s.lookup, base + s.find,
+                                                    static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&ours)));
+    memcpy(img + kOurs, first.data(), first.size());
+    const std::vector<uint8_t> jump = A::Jump(base + s.lookup, base + kOurs);
+    memcpy(img + s.lookup, jump.data(), jump.size());
+    FlushInstructionCache(GetCurrentProcess(), img, kSize);
+    const bool wins = look("art\\a.dds") == 9 && g_askedCount == 1 && archive == 0x77;
+    const bool added = look("art\\new.dds") == 9;
+    const bool rest = look("art\\b.dds") == 2 && g_askedCount == 3 && g_asked[0] == 9 && g_asked[1] == 3 &&
+                      look("art\\c.dds") == 1 && g_askedCount == 4;
+    const bool missing = look("art\\none.dds") == 0 && archive == 0;
+    const bool empty = look("") == 0 && g_askedCount == 0 && look(nullptr) == 0 && g_askedCount == 0;
+    bool kept = false;
+    const bool noArchive = Lookup(img + kLook, "art\\a.dds", nullptr, kept) == 9 && kept &&
+                           Lookup(img + kLook, "art\\c.dds", nullptr, kept) == 1 && kept;
+    // The game empties the list when it loads a mod, and fills it again.
+    put(kList, 0);
+    const bool reload = look("art\\a.dds") == 9 && look("art\\b.dds") == 1;
+    printf("OVERRIDES located=%d refusedother=%d refusedtwice=%d before=%d wins=%d added=%d rest=%d missing=%d empty=%d "
+           "noarchive=%d reload=%d kept=%d\n",
+           located, refusedOther, refusedTwice, before, wins, added, rest, missing, empty, noArchive, reload, keptAll);
+    VirtualFree(img, 0, MEM_RELEASE);
+    return 0;
+}
+}  // namespace OverrideTest
+
 // test_proxy exelayout <Civ4BeyondSword.exe> [steam]: a real exe file laid out as Windows loads it, recognised by
 // Exe::Identify, and every patch's sites checked against it (each holding BtS's own bytes, so each applies), with the
 // layout's data: the tile lists the loader fills, its path strings, the delay-load slots and the CRT's srand / rand.
@@ -5225,6 +5468,13 @@ static int ExeLayoutTest(const wchar_t* path, bool steam)
         return hint && hint + 2 < img.size() && strcmp(reinterpret_cast<const char*>(img.data() + hint + 2), name) == 0;
     };
     const bool crt = imports(x.srand, "srand") && imports(x.rand, "rand");
+    // [general] AssetOverrides: the file lookup and what it calls, found by their code
+    AssetOverrides::Sites files;
+    const IMAGE_SECTION_HEADER* text = IMAGE_FIRST_SECTION(nt);
+    const std::string filesWhy = AssetOverrides::Locate(img.data(), text->VirtualAddress,
+                                                        text->VirtualAddress + text->Misc.VirtualSize, files);
+    printf("FILELOOKUP lookup=0x%x find=0x%x new=0x%x construct=0x%x list=0x%x %s\n", files.lookup, files.find,
+           files.allocate, files.construct, files.list, filesWhy.c_str());
     printf("EXELAYOUT build=%s timestamp=0x%08lx identified=%d verts=%d masks=%d folders=%d tilesets=%d landblend=%d "
            "jigsaw=%d peakcalls=%d lists=%d strings=%d cellslots=%d crt=%d\n",
            found ? found->name : "-", static_cast<unsigned long>(nt->FileHeader.TimeDateStamp), identified, verts,
@@ -5422,6 +5672,8 @@ int wmain(int argc, wchar_t** argv)
 {
     if (argc > 1 && wcscmp(argv[1], L"hilltops") == 0)
         return HillTopsTest();
+    if (argc > 1 && wcscmp(argv[1], L"overrides") == 0)
+        return OverrideTest::Run();
     if (argc > 2 && wcscmp(argv[1], L"exelayout") == 0)
         return ExeLayoutTest(argv[2], argc > 3 && wcscmp(argv[3], L"steam") == 0);
     if (argc > 1 && wcscmp(argv[1], L"plotstamps") == 0)
@@ -5644,7 +5896,8 @@ int wmain(int argc, wchar_t** argv)
     }
     if (argc > 2 && wcscmp(argv[2], L"light") == 0)
     {
-        // test_proxy <dll> light [ff [tex [blob [weapon | land | same]]]] [rt | screen]
+        // test_proxy <dll> light [ff [tex [blob [weapon | land | same | sail | sailtf | nonshader | glow]]]]
+        //                   [rt | screen]
         bool ff = false, rt = false, screen = false, tex = false, blob = false;
         const wchar_t* parts = nullptr;
         for (int a = 3; a < argc; ++a)
@@ -5654,7 +5907,9 @@ int wmain(int argc, wchar_t** argv)
             blob = blob || wcscmp(argv[a], L"blob") == 0;
             rt = rt || wcscmp(argv[a], L"rt") == 0;
             screen = screen || wcscmp(argv[a], L"screen") == 0;
-            if (wcscmp(argv[a], L"weapon") == 0 || wcscmp(argv[a], L"land") == 0 || wcscmp(argv[a], L"same") == 0)
+            if (wcscmp(argv[a], L"weapon") == 0 || wcscmp(argv[a], L"land") == 0 || wcscmp(argv[a], L"same") == 0 ||
+                wcscmp(argv[a], L"sail") == 0 || wcscmp(argv[a], L"glow") == 0 || wcscmp(argv[a], L"sailtf") == 0 ||
+                wcscmp(argv[a], L"nonshader") == 0)
                 parts = argv[a];
         }
         if (LightScene(dev, pp, ff, rt, screen, tex, blob, parts) != 0)

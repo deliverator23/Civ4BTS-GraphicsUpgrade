@@ -66,6 +66,13 @@ public:
     // Set each frame: sun shadows are on, so BtS's painted tree shadows go (our tree vertex shader drops them, with
     // BtS's own unlit colours when the lighting is off).
     bool hidePaintedTreeShadows = false;
+    // Hill shadows on the trees, set before each draw: the hill mask (null: none), its mapping (world xy -> uv: scale,
+    // x offset, y offset), the darkness now, and the sun the mask was made for (the way it travels). With a mask, BtS's
+    // tree pixel shader is swapped for ours (tree_lit.hlsl PSHills), which darkens trees standing in a hill's shadow.
+    IDirect3DTexture9* treeHills = nullptr;
+    float treeHillGrid[3] = {};
+    float treeHillDarkness = 0;
+    float treeHillSun[3] = {0, 0, -1};
     bool cyclePaused = false;  // the light cycle stands still (LightCycleToggleKey)
     // The map's terrain was drawn this frame. The cycle's clock only moves on through frames that show the world, so
     // menus and loading screens don't use up the day (the game opens at LightCycleStartStep).
@@ -122,8 +129,45 @@ private:
     void Set(bool vs, int reg, const float* rgb);
     bool Direction(int group, float* dir) const;  // false = keep the game's direction
     bool EnsureTreeShader();
+    bool EnsureTreeHillsShader();
     void ApplyFixedFunction(int group);
     bool UnlitEffect();  // DrawEffect's tests of the draw's state
+    // One more texture stage multiplying the colour by light (per channel, 0 to 2): the first unused stage, if no stage
+    // before it reads the texture factor (false, nothing changed, if there's none). EndScaled puts the game's back.
+    // what/logged: for the first one's log line.
+    struct ScaledStage
+    {
+        bool on = false, next = false;
+        DWORD stage = 0, states[8] = {}, nextColor = 0, nextAlpha = 0, factor = 0;
+        IDirect3DBaseTexture9* texture = nullptr;  // one reference while on
+    };
+    bool BeginScaled(const float* light, ScaledStage& s, const char* what, bool& logged);
+    void EndScaled(ScaledStage& s);
+    // A ship's unlit fixed-function part (the sails): vertex-blended, lighting on but no light enabled, so drawn at its
+    // texture's colour. Apply scales it by DecalLight, as the effects are, so it follows the light cycle.
+    bool UnlitShipPart();
+    // Ships and vehicles whose texture stages never read the lit colour (Civ4Mech.fx's TCiv4MechNonShader: texture,
+    // team colour through the texture factor, damage decal): one more stage, the first unused, multiplying by it, as
+    // BtS's shader version lights them. light (a sail with no light on, whose stages use the texture factor so that
+    // BeginScaled can't): the lit colour made the change of light instead (the material's emissive at half, the stage
+    // doubling). False (nothing changed) if a stage reads the lit colour already, there's no directional light on
+    // (light null), the draw is additive, or no stage is free. EndLitStage in Restore puts the game's back.
+    // ownLight (a sail with no light on, with the Mech colours set): a directional light of our own (kOwnLight) with the
+    // Mech group's colours and direction for the draw, so it's lit as BtS's shader lights ships, sun on the side
+    // facing it.
+    bool BeginLitStage(const float* light, bool ownLight = false);
+    void EndLitStage();
+    static const DWORD kOwnLight = 63;  // a light slot BtS doesn't use
+    struct LitStage
+    {
+        bool on = false, next = false, material = false, ownLight = false, hadLight = false;
+        DWORD stage = 0, states[8] = {}, nextColor = 0, nextAlpha = 0, colorVertex = 0, normalize = 0;
+        BOOL oldEnable = FALSE;
+        IDirect3DBaseTexture9* texture = nullptr;  // one reference while on
+        D3DMATERIAL9 saved = {};
+        D3DLIGHT9 oldLight = {};
+    } m_litStage;
+    bool m_loggedLitMech = false, m_loggedLitSail = false, m_loggedOwnLight = false;
     // Stage 0 holds one of GroundLitTextures.
     bool GroundLit();
     // BuildingLightRange: the stage multiplying the draw by range after its own (the first unused), the material's
@@ -135,6 +179,12 @@ private:
     // ground around it. False unless stage 0 is texture x lit colour.
     bool Headroom(float range, bool ground);
     void RestoreHeadroom();
+    // EmissiveFollowsLight: a lit model's emissive colour (not from its vertices, and with a diffuse or ambient colour
+    // for the lights to light, so not an effect's glow), under a directional light, times DecalLight. After Headroom,
+    // so on top of its 1 / range. The game's material back in Restore.
+    void FollowEmissive();
+    bool m_emissiveOn = false, m_loggedEmissive = false;
+    D3DMATERIAL9 m_emissiveMaterial = {};
 
     struct Saved
     {
@@ -143,10 +193,15 @@ private:
         float value[4];
     };
     IDirect3DDevice9* m_dev;
-    Saved m_saved[8] = {};
+    Saved m_saved[12] = {};
     int m_count = 0;
     IDirect3DVertexShader9* m_treeVs = nullptr;  // tree_lit.hlsl
     IDirect3DVertexShader9* m_gameVs = nullptr;  // the game's tree shader while ours is bound (one reference)
+    IDirect3DPixelShader9* m_treeHillsPs = nullptr;  // tree_lit.hlsl PSHills
+    IDirect3DPixelShader9* m_gamePs = nullptr;       // the game's tree pixel shader while ours is bound (one reference)
+    IDirect3DBaseTexture9* m_gameTex6 = nullptr;     // ...and what it had on sampler 6 (one reference)
+    DWORD m_gameSamp6[8] = {};
+    bool m_treeHillsFailed = false;
     ULONG m_internalRefs = 0;
     bool m_treeFailed = false;
     struct SavedLight
@@ -185,6 +240,8 @@ private:
     TextureList m_groundLitTextures;  // GroundLitTextures
     DWORD m_maxStages = 0;         // texture stages the device can blend (0 = not asked yet)
     bool m_loggedEffect = false;
+    bool m_loggedShipPart = false;
+    ScaledStage m_shipPart;  // a ship's unlit part's stage, from Apply until Restore
     void TerrainLight() const;  // m_terrainBase and the flags below, for the light now
     // TerrainConstants' part that depends only on the light, worked out once per frame (NewFrame) and lighting state.
     uint32_t m_frame = 0;

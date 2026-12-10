@@ -43,22 +43,15 @@ part can be turned off in the settings. Shadows fall on the terrain, rivers, roa
    ```
    d3d9.dll
    GraphicsUpgrade.ini
-   GraphicsUpgrade\      (the folder, with the water and caustic textures)
+   GraphicsUpgrade\      (the folder, with the water textures, coast waves and rippled rivers)
    presets\              (optional lighting presets)
    ```
 
    The zip also has this guide, as `GraphicsUpgrade.md`, and the modding guide, as `GraphicsUpgrade-Modding.md`.
 
-   Also copy the contents of the zip's `CustomAssets` folder (an `art` folder) into the game's CustomAssets folder,
-   adding to anything already there:
-
-   ```
-   Documents\My Games\Beyond the Sword\CustomAssets\
-   ```
-
-   These are coast waves that fade in and out as they roll in, with whiter foam, and a rippled river surface for the
-   rivers' shimmer. The game loads them itself, in plain BtS and in mods that allow custom assets. GraphicsUpgrade
-   works without them, with BtS's own waves and rivers.
+   Nothing goes in the game's CustomAssets folder any more. If you copied 1.0.4's files there, you can delete them:
+   `art\terrain\waves\` and `art\terrain\routes\rivers\AllRiversNormal.dds` in
+   `Documents\My Games\Beyond the Sword\CustomAssets\`.
 
    For Steam, that's usually:
 
@@ -70,8 +63,24 @@ part can be turned off in the settings. Shadows fall on the terrain, rivers, roa
 
 If the folder already has a `d3d9.dll` (ReShade, DXVK...), read [Using with ReShade or DXVK](#using-with-reshade-or-dxvk) first.
 
-**To remove it,** delete `d3d9.dll`, `GraphicsUpgrade.ini`, `GraphicsUpgrade\` and `presets\` from that folder, and
-`art\terrain\waves\` and `art\terrain\routes\rivers\AllRiversNormal.dds` from the CustomAssets folder.
+**To remove it,** delete `d3d9.dll`, `GraphicsUpgrade.ini`, `GraphicsUpgrade\` and `presets\` from that folder.
+
+### The `GraphicsUpgrade\Assets` folder
+
+Files in `GraphicsUpgrade\Assets` are used in place of the game's own, in plain BtS and in every mod, even where the mod
+has its own version, loose or in an `.FPK` archive. It comes with coast waves that fade in and out as they roll in,
+with whiter foam, and a rippled river surface for the rivers' shimmer.
+
+GraphicsUpgrade's own water textures are there too, in `Art\GraphicsUpgrade`. They replace none of the game's files, and
+a mod made for GraphicsUpgrade can bring its own. (Versions up to 1.0.4 had them in `GraphicsUpgrade` itself, where
+they're still found.)
+
+It's laid out like the game's `Assets` folder, so you can add your own: a texture or model goes at the same path as the
+one it replaces, such as `GraphicsUpgrade\Assets\art\terrain\waves\wave_crest.dds`. Keep to art: changed XML or Python
+there could break a mod or a multiplayer game. Restart the game after changing it.
+
+To go back to the game's and mods' own files, delete the ones you don't want, or set `AssetOverrides=0` in `[general]`.
+The water textures are used either way.
 
 ## In game
 
@@ -83,7 +92,7 @@ If the folder already has a `d3d9.dll` (ReShade, DXVK...), read [Using with ReSh
 | Ctrl+Shift+4 | Pauses and resumes the day–night cycle       |
 | Ctrl+Shift+5 | Sharper distant textures (anisotropic filtering) |
 | Ctrl+Shift+6 | Bumps on the ground that catch the sun (detail normals) |
-| Ctrl+Shift+7 | Next look for the waves, if there's more than one (`water_normal_1.dds`...) |
+| Ctrl+Shift+7 | Next look for the waves (there are three) |
 | Ctrl+Shift+/ | Saves a before/after pair of screenshots     |
 
 Ctrl+Shift+/ saves two screenshots from two frames in a row, so every unit, tree and wave is in the same place:
@@ -120,7 +129,7 @@ The ones you're most likely to want:
 | `[water] Caustics` | How strong the shimmer on the shallow sea floor is (0 = off) |
 | `[water] WaveShading` | How strongly the sun or moon lights the waves, and the sparkle around the glint (0 = off, up to 255) |
 | `[water] FoamLight` | How much of the light's colour and brightness the coast waves' foam takes (0 = always white, 1 = like the ground) |
-| `[water] RiverGlint` | How bright the glint off the rivers is (0 = off, 128 = normal, up to 255) |
+| `[water] RiverGlint` | How bright the glint off the rivers is (0 = off, 128 = as bright as the sea's, up to 255) |
 | `[water] RiverShimmer` | How far the rivers' ripples sway back and forth along the channel (0 = still, up to 3) |
 | `[reflection] Size` | Reflection sharpness: 1024, or 512 to save a little speed |
 | `[lighting] Enabled` | GraphicsUpgrade's lighting (1), or BtS's own (0) |
@@ -130,8 +139,9 @@ The ones you're most likely to want:
 | `[textures] DetailNormals` | Bumps on the ground that catch the sun (1) or not (0); needs the lighting on |
 | `[textures] DetailBumpiness` | How bumpy the ground looks (0 = only where a mod gives a normal map) |
 | `[textures] BlendTileClamp` | No thin lines along square edges where terrains blend (1), or blends read as BtS reads them (0) |
-| `[textures] AreaBorderTextures` | The settler's city-site guide laid over the hills and valleys (BtS's guide texture, the default), or BtS's flat guide (empty) |
+| `[textures] AreaBorderTextures` | The settler's city-site guide laid over the hills and valleys (BtS's guide texture), or BtS's flat guide (empty, the default) |
 | `[lighting] BuildingLightRange` | How much brighter than their textures buildings, improvements and resources can be lit: 1 (BtS's look) to 2 |
+| `[lighting] EmissiveFollowsLight` | Glowing resources (wheat, silk) darken at night with the land (1, the default), or stay fully lit as in BtS (0) |
 
 **Settings files from 1.0.** Two things have moved, and a `GraphicsUpgrade.ini` (yours or a mod's) that still has them
 the old way keeps working, with a line in the log saying what to change: the group colours (`UnitSun`, `TerrainAmbient`
@@ -169,12 +179,23 @@ it darkens and changes colour. `[lighting] BuildingLightRange` lets them be lit 
 times, as the game lights the ground, so they follow the light as the ground does. The default of 1 keeps BtS's look.
 Units are not changed.
 
+**Glowing resources at night.** Some of BtS's models, such as the wheat and silk resources, glow at their texture's
+colour as well as taking the light, so at night they would stay fully lit while the land around them darkens. With
+`[lighting] EmissiveFollowsLight=1` (the default) their glow follows the light as the ground does; 0 keeps BtS's look.
+Effects that only glow, and take no light at all, are left alone.
+
+**Floodplains, roads, river foam and ships.** BtS draws these at their texture's colour whatever the light, so at
+night they would glow. GraphicsUpgrade gives them the ground's change of light, so they darken with the land around
+them. This includes ships' sails, and ships and vehicles drawn without BtS's unit shader, which it lights as the
+shader would.
+
 ### The settler's city-site guide
 
 BtS draws the guide (the square or cross of plots a city there would work) as a flat sheet at one height, drawn over
-everything, so on high or low ground it shows away from the plots it marks. GraphicsUpgrade lays it over the terrain's
-hills and valleys instead, and hills in front of it hide it; anything standing on it (units, trees, buildings) shows in
-front. `[textures] AreaBorderTextures` lists the guide's textures, BtS's own by default; empty it for BtS's flat guide.
+everything, so on high or low ground it shows away from the plots it marks. GraphicsUpgrade can lay it over the
+terrain's hills and valleys instead, with hills in front of it hiding it and anything standing on it (units, trees,
+buildings) showing in front. It's off by default; to turn it on, list the guide's texture in `[textures]
+AreaBorderTextures` (the line is in `GraphicsUpgrade.ini`, behind a `;`: remove the `;`). A mod can turn it on too.
 
 ## For modders
 
@@ -252,7 +273,5 @@ uv run tests/run_tests.py
 
 GraphicsUpgrade by Deliverator.
 
-The water and caustic textures in the `GraphicsUpgrade` folder and the coast waves in the `CustomAssets` folder are
-from other Sid Meier's Civilization games, © Firaxis Games / 2K (`water_env.dds`'s sun glint redrawn to remove a seam,
-the waves' foam whitened). GraphicsUpgrade is an unofficial fan
-project, not affiliated with or endorsed by Firaxis Games, 2K or Take-Two Interactive.
+GraphicsUpgrade is an unofficial fan project, not affiliated with or endorsed by Firaxis Games, 2K or Take-Two
+Interactive.

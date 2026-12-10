@@ -21,8 +21,9 @@ std::vector<FpkEntry> FpkEntries(const std::wstring& fpk);
 bool ReadFpkEntry(const std::wstring& fpk, const FpkEntry& entry, std::vector<uint8_t>& out);
 bool ReadFromFpk(const std::wstring& fpk, const std::string& name, std::vector<uint8_t>& out);
 
-// The copy of an art file the game uses (name: a path under Assets): the first of the running mod's, Beyond the
-// Sword's, Warlords' and Civilization IV's, loose before packed (modOnly: the running mod's only). from: the file or
+// The copy of an art file the game uses (name: a path under Assets): the first of GraphicsUpgrade\Assets' (with
+// [general] AssetOverrides), the running mod's, Beyond the Sword's, Warlords' and Civilization IV's, loose before packed
+// (modOnly: the running mod's only). from: the file or
 // archive it came from.
 bool ReadAsset(const std::wstring& name, std::vector<uint8_t>& out, std::wstring& from, bool modOnly = false);
 

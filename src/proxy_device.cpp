@@ -1122,6 +1122,16 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
         if (m_shadows.MainViewProj(vs, false, camera))
             Camera::Set(camera);
     }
+    if (vs && vs->tree)
+    {
+        // Trees in a hill's shadow are darkened as the ground is (tree_lit.hlsl PSHills).
+        m_light.treeHills = m_shadows.enabled && g_config.hillShadows && mainView ? m_terrain.HillTexture() : nullptr;
+        memcpy(m_light.treeHillGrid, m_terrain.HillGrid(), sizeof(m_light.treeHillGrid));
+        if (m_light.treeHillGrid[0] <= 0)
+            m_light.treeHills = nullptr;
+        m_light.treeHillDarkness = m_shadows.Darkness();
+        memcpy(m_light.treeHillSun, m_light.SunDirection(), sizeof(m_light.treeHillSun));
+    }
     if ((m_light.enabled || m_light.hidePaintedTreeShadows) && vs && mainView)
     {
         const ShaderInfo* ps = CurrentPixelShader();
@@ -1193,6 +1203,7 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
     m_shadows.detailNormals = &m_detail;
     m_shadows.detailAxes = m_terrain.DetailAxes();
     m_shadows.decalLight = fixedFunction ? m_light.DecalLight() : nullptr;  // roads are drawn unlit
+    m_shadows.floodLight = vs && Shadows::MaybeReceiver(*vs) ? m_light.DecalLight() : nullptr;  // ...and floodplains
     // (also for fixed-function draws: roads and river foam take the hill shadows through an extra texture stage)
     m_shadows.hillShadows = hills && (fixedFunction || (vs && Shadows::MaybeReceiver(*vs))) ? m_terrain.HillTexture()
                                                                                              : nullptr;

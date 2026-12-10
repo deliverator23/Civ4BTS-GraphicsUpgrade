@@ -58,7 +58,7 @@ const int kVsSaved = 36;    // its vertex constants reach c33 (mtxShadow c30-c33
 const int kPsSaved = 10;    // c0 f4WaterConstants, c1 sun^2, c2 f4WaterShadow, c3 f3SkyLight; the shoreline's c4-c7;
                             // c8 f4NormalFormat; c9 the shoreline's f4WaveLight
 
-// The sun painted into the sky's alpha (Colonization's water_env.dds as GraphicsUpgrade ships it): bearing 38.2
+// The sun painted into the sky's alpha (water_env.dds as GraphicsUpgrade ships it): bearing 38.2
 // degrees, 42.9 degrees up (unit vector, z up, y north). The glint is turned from the sun now onto this.
 const float kPaintedSun[3] = {0.4531f, 0.5757f, 0.6807f};
 // GlintFollowsSun=1: the edge of the view kGlintAcross radians to the side, kGlintOff of them just out of it (the
@@ -69,6 +69,27 @@ const float kNumberedRepeat = 1440.0f;
 
 // A normal map stored as DXT5nm: x in alpha, y in green (z rebuilt in the shader), which DXT5 keeps far better than
 // three colour channels. Marked as NVIDIA's tools mark it: DDPF_NORMAL in the DDS pixel format's flags.
+}
+
+// A water texture, from the first of: the running mod's Assets\Art\GraphicsUpgrade (loose or in its FPK archives), its
+// GraphicsUpgrade folder, GraphicsUpgrade\Assets\Art\GraphicsUpgrade next to the DLL (shipped there; whatever [general]
+// AssetOverrides says, as they replace none of the game's files) and GraphicsUpgrade itself, where 1.0.4 and earlier had
+// them. oldName (may be null): another name for it in the two GraphicsUpgrade folders.
+static bool ReadWaterTexture(const wchar_t* name, const wchar_t* oldName, std::vector<uint8_t>& out, std::wstring& from)
+{
+    const std::wstring art = L"Art\\GraphicsUpgrade\\", own = ProxyDir() + L"\\GraphicsUpgrade\\";
+    if (ReadAsset(art + name, out, from, true))
+        return true;
+    auto read = [&](const std::wstring& path) {
+        if (!ReadFileBytes(path, out))
+            return false;
+        from = path;
+        return true;
+    };
+    const std::wstring& mod = g_config.modGraphicsDir;
+    if (!mod.empty() && (read(mod + L"\\" + name) || (oldName && read(mod + L"\\" + oldName))))
+        return true;
+    return read(own + L"Assets\\" + art + name) || read(own + name) || (oldName && read(own + oldName));
 }
 
 bool Water::Ready()
@@ -85,34 +106,20 @@ bool Water::Ready()
 
 bool Water::Load()
 {
-    // The textures, each from the first of: a running mod's Assets\Art\GraphicsUpgrade (loose or in its FPK archives),
-    // the mod's GraphicsUpgrade folder, the GraphicsUpgrade folder next to the DLL (shipped there). The normal map is
-    // water_normal.dds; in the two GraphicsUpgrade folders also under its old name, water_001.dds, as 1.0.x installs
-    // and mods have it. The environment cube is water_env.dds. The shaders (water.hlsl, water_surface.hlsl) are built
-    // into the DLL.
+    // The normal map is water_normal.dds, or water_001.dds, its old name; the environment cube is water_env.dds
+    // (ReadWaterTexture says where they're looked for). The shaders (water.hlsl, water_surface.hlsl) are built into
+    // the DLL.
     struct Texture
     {
         const wchar_t *name, *oldName;
         std::vector<uint8_t> bytes;
         std::wstring from;
     } textures[2] = {{L"water_normal.dds", L"water_001.dds", {}, {}}, {L"water_env.dds", nullptr, {}, {}}};
-    auto find = [&](Texture& t) {
-        if (ReadAsset(std::wstring(L"Art\\GraphicsUpgrade\\") + t.name, t.bytes, t.from, true))
-            return true;
-        for (const std::wstring& folder : {g_config.modGraphicsDir, ProxyDir() + L"\\GraphicsUpgrade"})
-            for (const wchar_t* file : {t.name, t.oldName})
-                if (!folder.empty() && file && ReadFileBytes(folder + L"\\" + file, t.bytes))
-                {
-                    t.from = folder + L"\\" + file;
-                    return true;
-                }
-        return false;
-    };
     for (Texture& t : textures)
-        if (!find(t))
+        if (!ReadWaterTexture(t.name, t.oldName, t.bytes, t.from))
         {
             Log::Write("water: textures not found: %ls isn't in the mod's Assets\\Art\\GraphicsUpgrade or GraphicsUpgrade "
-                       "folder, or %ls\\GraphicsUpgrade; BtS water left as is",
+                       "folder, or %ls\\GraphicsUpgrade\\Assets\\Art\\GraphicsUpgrade; BtS water left as is",
                        t.name, ProxyDir().c_str());
             return false;
         }
@@ -167,20 +174,13 @@ bool Water::Load()
         return false;
     }
     // More normal maps to cycle through: water_normal_1.dds, _2... up to the first number missing, each from the
-    // first of the places water_normal.dds is looked for (a Colonization install has none).
+    // first of the places water_normal.dds is looked for.
     for (int i = 1; i <= 32; ++i)
     {
         const std::wstring name = L"water_normal_" + std::to_wstring(i) + L".dds";
         std::vector<uint8_t> bytes;
         std::wstring from;
-        if (!ReadAsset(L"Art\\GraphicsUpgrade\\" + name, bytes, from, true))
-            for (const std::wstring& folder : {g_config.modGraphicsDir, ProxyDir() + L"\\GraphicsUpgrade"})
-                if (!folder.empty() && ReadFileBytes(folder + L"\\" + name, bytes))
-                {
-                    from = folder + L"\\" + name;
-                    break;
-                }
-        if (from.empty())
+        if (!ReadWaterTexture(name.c_str(), nullptr, bytes, from))
             break;
         IDirect3DTexture9* tex = nullptr;
         if (FAILED(texFromMem(m_dev, bytes.data(), static_cast<UINT>(bytes.size()), &tex)))
@@ -412,7 +412,7 @@ void Water::LoadShore(const std::function<bool(const std::vector<uint8_t>&, IDir
         Log::Write("water: %s (caustics off)", glint ? "the glint follows the sun" : "wave shading");
         return;
     }
-    // The caustic networks: from the GraphicsUpgrade folders (the mod's, then the game's, where they're shipped).
+    // The caustic networks, looked for where the other water textures are.
     struct Source
     {
         const wchar_t* name;
@@ -422,13 +422,9 @@ void Water::LoadShore(const std::function<bool(const std::vector<uint8_t>&, IDir
     for (Source& s : sources)
     {
         std::vector<uint8_t> dds;
-        bool found = false;
-        for (const std::wstring& folder : {g_config.modGraphicsDir, ProxyDir() + L"\\GraphicsUpgrade"})
-            if (!found && !folder.empty() && ReadFileBytes(folder + L"\\" + s.name, dds))
-                found = true, from = folder;
-        if (!found || !texture(dds, s.out))
+        if (!ReadWaterTexture(s.name, nullptr, dds, from) || !texture(dds, s.out))
         {
-            Log::Write("water: %ls not found in the GraphicsUpgrade folder (or not a texture): no caustics%s", s.name,
+            Log::Write("water: %ls not found beside water_normal.dds (or not a texture): no caustics%s", s.name,
                        glint ? "; the glint still follows the sun" : "");
             for (IDirect3DTexture9** t : {&m_caustic[0], &m_caustic[1]})
                 if (*t)

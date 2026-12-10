@@ -5,12 +5,24 @@
 #include <cmath>
 #include <vector>
 
+#include "tree_hills_ps.h"
 #include "tree_lit_vs.h"
 
 namespace
 {
 // BtS's ContourShader tree vertex shader, whose copy tree_lit.hlsl is.
 const uint64_t kTreeVs = 0x3bdd40e63347e93full;  // instruction-only fingerprint (ShaderInfo::codeHash)
+const uint64_t kTreePs = 0x10079b7af9336f5dull;  // its pixel shader (ps_1_1: base x fog of war x colour, texkill t2)
+// Sampler states for the hill mask on s6, as the terrain reads it: bilinear, no mips; outside the ground it covers, no
+// shadow (border: alpha 0).
+const D3DTEXTURESTAGESTATETYPE kScaledStates[8] = {D3DTSS_COLOROP,   D3DTSS_COLORARG1, D3DTSS_COLORARG2,
+                                                  D3DTSS_ALPHAOP,   D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2,
+                                                  D3DTSS_RESULTARG, D3DTSS_TEXTURETRANSFORMFLAGS};
+const D3DSAMPLERSTATETYPE kHillSamplerStates[8] = {D3DSAMP_ADDRESSU,  D3DSAMP_ADDRESSV,  D3DSAMP_ADDRESSW,
+                                                   D3DSAMP_BORDERCOLOR, D3DSAMP_MAGFILTER, D3DSAMP_MINFILTER,
+                                                   D3DSAMP_MIPFILTER, D3DSAMP_SRGBTEXTURE};
+const DWORD kHillSamplerValues[8] = {D3DTADDRESS_BORDER, D3DTADDRESS_BORDER, D3DTADDRESS_BORDER, 0x00FFFFFF,
+                                     D3DTEXF_LINEAR,     D3DTEXF_LINEAR,     D3DTEXF_NONE,       FALSE};
 }
 
 Lighting::Lighting(IDirect3DDevice9* device) : m_dev(device)
@@ -27,7 +39,7 @@ Lighting::Lighting(IDirect3DDevice9* device) : m_dev(device)
 
 void Lighting::Set(bool vs, int reg, const float* rgb)
 {
-    if (reg < 0 || m_count >= 8)
+    if (reg < 0 || m_count >= 12)
         return;
     Saved& s = m_saved[m_count];
     s.vs = vs;
@@ -248,7 +260,7 @@ const float* Lighting::DecalLight()
 const float* Lighting::SkyLight()
 {
     // Measured against the light the sky is as it is under: the light cycle's own midday ambient while the cycle sets
-    // the ambient, else Colonization's own ambient (its SunLight), the light its sky texture goes with.
+    // the ambient, else Colonization's own ambient (its SunLight), the light the sky texture goes with.
     static const float kColonizationAmbient[3] = {89 / 255.0f, 103 / 255.0f, 133 / 255.0f};
     float reference[3] = {kColonizationAmbient[0], kColonizationAmbient[1], kColonizationAmbient[2]};
     if (CyclesAmbient(kLightTerrain))
@@ -301,6 +313,24 @@ bool Lighting::Direction(int group, float* dir) const
     return true;
 }
 
+bool Lighting::EnsureTreeHillsShader()
+{
+    if (m_treeHillsPs || m_treeHillsFailed)
+        return m_treeHillsPs != nullptr;
+    std::vector<DWORD> code(sizeof(g_treeHillsPS) / 4);
+    memcpy(code.data(), g_treeHillsPS, sizeof(g_treeHillsPS));
+    ULONG before = DeviceRefs(m_dev);
+    if (FAILED(m_dev->CreatePixelShader(code.data(), &m_treeHillsPs)))
+    {
+        m_treeHillsFailed = true;
+        Log::Write("lighting: creating the trees' hill shadow shader failed; trees don't take the hills' shadows");
+        return false;
+    }
+    m_internalRefs += DeviceRefs(m_dev) - before;
+    Log::Write("lighting: trees take the hills' shadows");
+    return true;
+}
+
 bool Lighting::EnsureTreeShader()
 {
     if (m_treeVs || m_treeFailed)
@@ -320,6 +350,10 @@ bool Lighting::EnsureTreeShader()
 
 void Lighting::ReleaseAll()
 {
+    if (m_treeHillsPs)
+        m_treeHillsPs->Release();
+    m_treeHillsPs = nullptr;
+    m_treeHillsFailed = false;
     if (m_treeVs)
         m_treeVs->Release();  // no reference counting afterwards: this can be the device's last object
     m_treeVs = nullptr;
@@ -422,6 +456,35 @@ bool Lighting::DrawEffect(const std::function<HRESULT()>& draw, HRESULT& hr)
     const float* light = DecalLight();
     if (!light)
         return false;  // the light as BtS baked it: the effect as it is
+    ScaledStage scaled;
+    if (!BeginScaled(light, scaled, "effect", m_loggedEffect))
+        return false;
+    hr = draw();
+    EndScaled(scaled);
+    return true;
+}
+
+bool Lighting::UnlitShipPart()
+{
+    // Vertex-blended (a ship's fixed-function part), lighting on but no light enabled: its colour is its texture's
+    // alone (BtS paints the sails' shading in), so changing the lights' colours can't reach it.
+    DWORD vblend = D3DVBF_DISABLE, lighting = FALSE;
+    m_dev->GetRenderState(D3DRS_VERTEXBLEND, &vblend);
+    m_dev->GetRenderState(D3DRS_LIGHTING, &lighting);
+    if (vblend == D3DVBF_DISABLE || !lighting)
+        return false;
+    for (DWORD i : m_slots)
+    {
+        BOOL on = FALSE;
+        if (SUCCEEDED(m_dev->GetLightEnable(i, &on)) && on)
+            return false;
+    }
+    return true;
+}
+
+bool Lighting::BeginScaled(const float* light, ScaledStage& s, const char* what, bool& logged)
+{
+    s.on = false;
     // The first unused texture stage, if the stages before it don't use the texture factor themselves.
     if (!m_maxStages)
     {
@@ -447,21 +510,18 @@ bool Lighting::DrawEffect(const std::function<HRESULT()>& draw, HRESULT& hr)
     if (stage >= m_maxStages)
         return false;
 
-    const D3DTEXTURESTAGESTATETYPE states[8] = {D3DTSS_COLOROP,   D3DTSS_COLORARG1, D3DTSS_COLORARG2,
-                                                D3DTSS_ALPHAOP,   D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2,
-                                                D3DTSS_RESULTARG, D3DTSS_TEXTURETRANSFORMFLAGS};
-    DWORD saved[8], oldNextColor = D3DTOP_DISABLE, oldNextAlpha = D3DTOP_DISABLE, oldFactor = 0;
-    IDirect3DBaseTexture9* oldTex = nullptr;
+    s.stage = stage;
     for (int k = 0; k < 8; ++k)
-        m_dev->GetTextureStageState(stage, states[k], &saved[k]);
-    m_dev->GetTexture(stage, &oldTex);
-    const bool next = stage + 1 < 8;
-    if (next)
+        m_dev->GetTextureStageState(stage, kScaledStates[k], &s.states[k]);
+    m_dev->GetTexture(stage, &s.texture);
+    s.next = stage + 1 < 8;
+    if (s.next)
     {
-        m_dev->GetTextureStageState(stage + 1, D3DTSS_COLOROP, &oldNextColor);
-        m_dev->GetTextureStageState(stage + 1, D3DTSS_ALPHAOP, &oldNextAlpha);
+        m_dev->GetTextureStageState(stage + 1, D3DTSS_COLOROP, &s.nextColor);
+        m_dev->GetTextureStageState(stage + 1, D3DTSS_ALPHAOP, &s.nextAlpha);
     }
-    m_dev->GetRenderState(D3DRS_TEXTUREFACTOR, &oldFactor);
+    m_dev->GetRenderState(D3DRS_TEXTUREFACTOR, &s.factor);
+    s.on = true;
 
     // As the roads (Shadows::DrawDecal): current x 2 x (factor / 2), so it can brighten too (up to 2). Alpha as it is.
     auto half = [](float v) { return static_cast<DWORD>((std::min)(255.0f, v * 127.5f + 0.5f)); };
@@ -475,36 +535,41 @@ bool Lighting::DrawEffect(const std::function<HRESULT()>& draw, HRESULT& hr)
     m_dev->SetTextureStageState(stage, D3DTSS_ALPHAARG2, D3DTA_CURRENT);
     m_dev->SetTextureStageState(stage, D3DTSS_RESULTARG, D3DTA_CURRENT);
     m_dev->SetTextureStageState(stage, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
-    if (next)
+    if (s.next)
     {
         m_dev->SetTextureStageState(stage + 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
         m_dev->SetTextureStageState(stage + 1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
     }
-    if (!m_loggedEffect)
+    if (!logged)
     {
-        m_loggedEffect = true;
+        logged = true;
         DWORD src = 0, dst = 0, lighting = 0;
         m_dev->GetRenderState(D3DRS_SRCBLEND, &src);
         m_dev->GetRenderState(D3DRS_DESTBLEND, &dst);
         m_dev->GetRenderState(D3DRS_LIGHTING, &lighting);
-        Log::Write("lighting: first effect taking the light (blend %u/%u, lighting %u, texture stage %u): "
-                   "x%.2f,%.2f,%.2f", src, dst, lighting, stage, light[0], light[1], light[2]);
+        Log::Write("lighting: first %s taking the light (blend %u/%u, lighting %u, texture stage %u): "
+                   "x%.2f,%.2f,%.2f", what, src, dst, lighting, stage, light[0], light[1], light[2]);
     }
-
-    hr = draw();
-
-    for (int k = 0; k < 8; ++k)
-        m_dev->SetTextureStageState(stage, states[k], saved[k]);
-    m_dev->SetTexture(stage, oldTex);
-    if (oldTex)
-        oldTex->Release();
-    if (next)
-    {
-        m_dev->SetTextureStageState(stage + 1, D3DTSS_COLOROP, oldNextColor);
-        m_dev->SetTextureStageState(stage + 1, D3DTSS_ALPHAOP, oldNextAlpha);
-    }
-    m_dev->SetRenderState(D3DRS_TEXTUREFACTOR, oldFactor);
     return true;
+}
+
+void Lighting::EndScaled(ScaledStage& s)
+{
+    if (!s.on)
+        return;
+    s.on = false;
+    for (int k = 0; k < 8; ++k)
+        m_dev->SetTextureStageState(s.stage, kScaledStates[k], s.states[k]);
+    m_dev->SetTexture(s.stage, s.texture);
+    if (s.texture)
+        s.texture->Release();
+    s.texture = nullptr;
+    if (s.next)
+    {
+        m_dev->SetTextureStageState(s.stage + 1, D3DTSS_COLOROP, s.nextColor);
+        m_dev->SetTextureStageState(s.stage + 1, D3DTSS_ALPHAOP, s.nextAlpha);
+    }
+    m_dev->SetRenderState(D3DRS_TEXTUREFACTOR, s.factor);
 }
 
 void Lighting::Apply(const ShaderInfo* vs, const ShaderInfo* ps, int ffGroup)
@@ -528,7 +593,9 @@ void Lighting::Apply(const ShaderInfo* vs, const ShaderInfo* ps, int ffGroup)
             Set(k == 0, info->lightDir, dir);
     }
     const bool treeColours = enabled && (SunSet(kLightTree) || AmbientSet(kLightTree));
-    if (vs && vs->codeHash == kTreeVs && (treeColours || hidePaintedTreeShadows) && EnsureTreeShader())
+    const bool treeHillShadows = treeHills && ps && ps->codeHash == kTreePs;
+    if (vs && vs->codeHash == kTreeVs && (treeColours || hidePaintedTreeShadows || treeHillShadows) &&
+        EnsureTreeShader())
     {
         // Unset tree colours (or the lighting off) as BtS: no sun, full ambient (= colour 1).
         static const float kNoSun[3] = {0, 0, 0}, kFull[3] = {1, 1, 1}, kHide[3] = {1, 0, 0}, kShow[3] = {0, 0, 0};
@@ -540,6 +607,22 @@ void Lighting::Apply(const ShaderInfo* vs, const ShaderInfo* ps, int ffGroup)
         Set(true, 101, treeColours && SunSet(kLightTree) ? Sun(kLightTree) : kNoSun);
         Set(true, 102, treeColours && AmbientSet(kLightTree) ? Ambient(kLightTree) : kFull);
         Set(true, 103, hidePaintedTreeShadows ? kHide : kShow);
+        Set(true, 104, treeHillSun);
+        Set(true, 105, treeHillGrid);
+        if (treeHillShadows && EnsureTreeHillsShader())
+        {
+            const float darkness[3] = {treeHillDarkness, 0, 0};
+            Set(false, 0, darkness);
+            m_dev->GetPixelShader(&m_gamePs);
+            m_dev->SetPixelShader(m_treeHillsPs);
+            m_dev->GetTexture(6, &m_gameTex6);
+            m_dev->SetTexture(6, treeHills);
+            for (int k = 0; k < 8; ++k)
+            {
+                m_dev->GetSamplerState(6, kHillSamplerStates[k], &m_gameSamp6[k]);
+                m_dev->SetSamplerState(6, kHillSamplerStates[k], kHillSamplerValues[k]);
+            }
+        }
     }
     if (!enabled)
         return;
@@ -563,6 +646,26 @@ void Lighting::ApplyFixedFunction(int g)
         range = 2.0f;
     else
         headroom = range > 1.001f && Headroom(range, false);
+    // A ship's unlit part (the sails): one more stage scales it by the change of light, until Restore. Through the
+    // texture factor, or, where the draw uses that itself (TCiv4MechNonShader's team colour), through the lit colour.
+    // With the Mech group's colours set (or cycling), it's lit as BtS's shader lights ships instead: a light of our
+    // own with those colours, the stage multiplying by the lit colour, so its sails are as dark at night as theirs.
+    if (g == kLightMech && UnlitShipPart())
+    {
+        if ((SunSet(g) || AmbientSet(g)) && BeginLitStage(nullptr, true))
+            return;
+        const float* light = DecalLight();
+        if (light && !BeginScaled(light, m_shipPart, "unlit ship part (sails)", m_loggedShipPart))
+            BeginLitStage(light);
+        return;
+    }
+    // A ship or vehicle drawn with Civ4Mech.fx's TCiv4MechNonShader: lit, but its stages never read the lit colour
+    // (texture, team colour and damage decal only), so no light reaches it. One more stage multiplies by it, as BtS's
+    // shader version does (TCiv4MechShader: colour x (sun x N.L + ambient)).
+    if (g == kLightMech)
+        BeginLitStage(nullptr);
+    if (g_config.emissiveFollowsLight)
+        FollowEmissive();
     if (!colours && !headroom)
         return;
     const float scale = headroom ? 1.0f / range : 1.0f;
@@ -594,6 +697,251 @@ void Lighting::ApplyFixedFunction(int g)
         l.Diffuse.r *= scale, l.Diffuse.g *= scale, l.Diffuse.b *= scale;
         l.Ambient.r *= scale, l.Ambient.g *= scale, l.Ambient.b *= scale;
         m_dev->SetLight(i, &l);
+    }
+}
+
+void Lighting::FollowEmissive()
+{
+    IDirect3DPixelShader9* ps = nullptr;
+    m_dev->GetPixelShader(&ps);
+    if (ps)
+    {
+        ps->Release();
+        return;
+    }
+    D3DMATERIAL9 m = {};
+    DWORD colorVertex = FALSE, diffuseSrc = D3DMCS_MATERIAL, ambientSrc = D3DMCS_MATERIAL,
+          emissiveSrc = D3DMCS_MATERIAL, fvf = 0;
+    m_dev->GetMaterial(&m);
+    m_dev->GetRenderState(D3DRS_COLORVERTEX, &colorVertex);
+    m_dev->GetRenderState(D3DRS_DIFFUSEMATERIALSOURCE, &diffuseSrc);
+    m_dev->GetRenderState(D3DRS_AMBIENTMATERIALSOURCE, &ambientSrc);
+    m_dev->GetRenderState(D3DRS_EMISSIVEMATERIALSOURCE, &emissiveSrc);
+    m_dev->GetFVF(&fvf);
+    auto fromVertex = [&](DWORD src) {
+        return colorVertex && ((src == D3DMCS_COLOR1 && (!fvf || (fvf & D3DFVF_DIFFUSE))) ||
+                               (src == D3DMCS_COLOR2 && (!fvf || (fvf & D3DFVF_SPECULAR))));
+    };
+    auto dark = [](const D3DCOLORVALUE& c) { return c.r < 0.5f / 255 && c.g < 0.5f / 255 && c.b < 0.5f / 255; };
+    // A glow from the vertices can't be scaled; one with nothing for the lights to light (an effect) stays a glow.
+    if (fromVertex(emissiveSrc) || dark(m.Emissive) ||
+        (!fromVertex(diffuseSrc) && !fromVertex(ambientSrc) && dark(m.Diffuse) && dark(m.Ambient)))
+        return;
+    // ...and only under the land's light (a directional light on); unlit parts (ships' sails) are UnlitShipPart's.
+    bool sunlit = false;
+    for (DWORD i : m_slots)
+    {
+        BOOL on = FALSE;
+        D3DLIGHT9 l;
+        if (SUCCEEDED(m_dev->GetLightEnable(i, &on)) && on && SUCCEEDED(m_dev->GetLight(i, &l)) &&
+            l.Type == D3DLIGHT_DIRECTIONAL)
+        {
+            sunlit = true;
+            break;
+        }
+    }
+    const float* light = sunlit ? DecalLight() : nullptr;
+    if (!light)
+        return;
+    // Headroom keeps the game's material itself (RestoreHeadroom); otherwise it's kept here for Restore.
+    if (!m_headroom.on)
+    {
+        m_emissiveMaterial = m;
+        m_emissiveOn = true;
+    }
+    m.Emissive.r *= light[0], m.Emissive.g *= light[1], m.Emissive.b *= light[2];
+    m_dev->SetMaterial(&m);
+    if (!m_loggedEmissive)
+    {
+        m_loggedEmissive = true;
+        Log::Write("lighting: first glowing model's emissive colour follows the light ([lighting] "
+                   "EmissiveFollowsLight; now x %.2f,%.2f,%.2f)", light[0], light[1], light[2]);
+    }
+}
+
+bool Lighting::BeginLitStage(const float* light, bool ownLight)
+{
+    LitStage& s = m_litStage;
+    s.on = false;
+    IDirect3DPixelShader9* ps = nullptr;
+    m_dev->GetPixelShader(&ps);
+    if (ps)
+    {
+        ps->Release();
+        return false;
+    }
+    // Not additive (a glow).
+    DWORD blend = FALSE, dst = D3DBLEND_ZERO;
+    m_dev->GetRenderState(D3DRS_ALPHABLENDENABLE, &blend);
+    m_dev->GetRenderState(D3DRS_DESTBLEND, &dst);
+    if (blend && dst == D3DBLEND_ONE)
+        return false;
+    if (!light && !ownLight)
+    {
+        // Under a directional light, which the stages don't read.
+        bool sunlit = false;
+        for (DWORD i : m_slots)
+        {
+            BOOL on = FALSE;
+            D3DLIGHT9 l;
+            if (SUCCEEDED(m_dev->GetLightEnable(i, &on)) && on && SUCCEEDED(m_dev->GetLight(i, &l)) &&
+                l.Type == D3DLIGHT_DIRECTIONAL)
+            {
+                sunlit = true;
+                break;
+            }
+        }
+        if (!sunlit)
+            return false;
+    }
+    if (!m_maxStages)
+    {
+        D3DCAPS9 caps = {};
+        m_dev->GetDeviceCaps(&caps);
+        m_maxStages = (std::min)((std::min)(caps.MaxTextureBlendStages, caps.MaxSimultaneousTextures), DWORD(8));
+    }
+    static const D3DTEXTURESTAGESTATETYPE kArgs[3] = {D3DTSS_COLORARG0, D3DTSS_COLORARG1, D3DTSS_COLORARG2};
+    DWORD stage = 0;
+    for (DWORD op = D3DTOP_DISABLE; stage < m_maxStages; ++stage)
+    {
+        if (FAILED(m_dev->GetTextureStageState(stage, D3DTSS_COLOROP, &op)) || op == D3DTOP_DISABLE)
+            break;
+        // A stage reading the lit colour (DIFFUSE, or CURRENT in the first stage): lit already. Only the arguments its
+        // operation uses count: COLORARG0 and COLORARG2 default to CURRENT, so a stage 0 of SELECTARG1 texture, or of
+        // any operation but MULTIPLYADD and LERP, would otherwise look lit.
+        DWORD a[3] = {};
+        for (int k = 0; k < 3; ++k)
+            m_dev->GetTextureStageState(stage, kArgs[k], &a[k]);
+        auto lit = [&](DWORD v) {
+            const DWORD sel = v & D3DTA_SELECTMASK;
+            return sel == D3DTA_DIFFUSE || (stage == 0 && sel == D3DTA_CURRENT);
+        };
+        if (((op == D3DTOP_MULTIPLYADD || op == D3DTOP_LERP) && lit(a[0])) ||
+            (op != D3DTOP_SELECTARG2 && lit(a[1])) || (op != D3DTOP_SELECTARG1 && lit(a[2])))
+            return false;
+        DWORD result = D3DTA_CURRENT;
+        m_dev->GetTextureStageState(stage, D3DTSS_RESULTARG, &result);
+        if (result != D3DTA_CURRENT)
+            return false;
+    }
+    if (stage == 0 || stage >= m_maxStages)
+        return false;
+
+    s.stage = stage;
+    for (int k = 0; k < 8; ++k)
+        m_dev->GetTextureStageState(stage, kScaledStates[k], &s.states[k]);
+    m_dev->GetTexture(stage, &s.texture);
+    s.next = stage + 1 < 8;
+    if (s.next)
+    {
+        m_dev->GetTextureStageState(stage + 1, D3DTSS_COLOROP, &s.nextColor);
+        m_dev->GetTextureStageState(stage + 1, D3DTSS_ALPHAOP, &s.nextAlpha);
+    }
+    s.material = light != nullptr;
+    s.ownLight = ownLight && !s.material;
+    if (s.ownLight)
+    {
+        // The Mech group's sun and ambient, from the Mech direction (else the shadows' sun), as BtS's shader lights
+        // ships. Normals renormalised: ships are drawn scaled down, which would shorten them and dim the light.
+        D3DLIGHT9 l = {};
+        l.Type = D3DLIGHT_DIRECTIONAL;
+        const int g = kLightMech;
+        if (SunSet(g))
+            l.Diffuse.r = Sun(g)[0], l.Diffuse.g = Sun(g)[1], l.Diffuse.b = Sun(g)[2];
+        if (AmbientSet(g))
+            l.Ambient.r = Ambient(g)[0], l.Ambient.g = Ambient(g)[1], l.Ambient.b = Ambient(g)[2];
+        float dir[3];
+        if (!Direction(g, dir))
+        {
+            const float* sun = SunDirection();
+            const float len = std::sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
+            for (int i = 0; i < 3; ++i)
+                dir[i] = sun[i] / (len > 0 ? len : 1);
+        }
+        l.Direction.x = dir[0], l.Direction.y = dir[1], l.Direction.z = dir[2];
+        s.hadLight = SUCCEEDED(m_dev->GetLight(kOwnLight, &s.oldLight));
+        s.oldEnable = FALSE;
+        m_dev->GetLightEnable(kOwnLight, &s.oldEnable);
+        m_dev->GetRenderState(D3DRS_NORMALIZENORMALS, &s.normalize);
+        m_dev->SetLight(kOwnLight, &l);
+        m_dev->LightEnable(kOwnLight, TRUE);
+        m_dev->SetRenderState(D3DRS_NORMALIZENORMALS, TRUE);
+    }
+    if (s.material)
+    {
+        // No light on: the lit colour is the material's emissive (plus D3DRS_AMBIENT x its ambient, here none), so the
+        // change of light goes there at half strength, doubled by the stage (it can brighten too, up to 2).
+        m_dev->GetMaterial(&s.saved);
+        m_dev->GetRenderState(D3DRS_COLORVERTEX, &s.colorVertex);
+        D3DMATERIAL9 m = s.saved;
+        m.Emissive.r = (std::min)(1.0f, light[0] * 0.5f);
+        m.Emissive.g = (std::min)(1.0f, light[1] * 0.5f);
+        m.Emissive.b = (std::min)(1.0f, light[2] * 0.5f);
+        m.Ambient.r = m.Ambient.g = m.Ambient.b = 0;
+        m_dev->SetMaterial(&m);
+        m_dev->SetRenderState(D3DRS_COLORVERTEX, FALSE);
+    }
+    s.on = true;
+    m_dev->SetTexture(stage, nullptr);
+    m_dev->SetTextureStageState(stage, D3DTSS_COLOROP, s.material ? D3DTOP_MODULATE2X : D3DTOP_MODULATE);
+    m_dev->SetTextureStageState(stage, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    m_dev->SetTextureStageState(stage, D3DTSS_COLORARG2, D3DTA_CURRENT);
+    m_dev->SetTextureStageState(stage, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+    m_dev->SetTextureStageState(stage, D3DTSS_ALPHAARG1, D3DTA_CURRENT);
+    m_dev->SetTextureStageState(stage, D3DTSS_ALPHAARG2, D3DTA_CURRENT);
+    m_dev->SetTextureStageState(stage, D3DTSS_RESULTARG, D3DTA_CURRENT);
+    m_dev->SetTextureStageState(stage, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+    if (s.next)
+    {
+        m_dev->SetTextureStageState(stage + 1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        m_dev->SetTextureStageState(stage + 1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+    }
+    bool& logged = s.ownLight ? m_loggedOwnLight : s.material ? m_loggedLitSail : m_loggedLitMech;
+    if (!logged)
+    {
+        logged = true;
+        if (s.ownLight)
+            Log::Write("lighting: first unlit ship part (sails) lit by the Mech colours as BtS's shader lights ships "
+                       "(a light of our own, texture stage %u)", stage);
+        else if (s.material)
+            Log::Write("lighting: first unlit ship part using the texture factor itself (sails, TCiv4MechNonShader) "
+                       "taking the light through its material (texture stage %u): x%.2f,%.2f,%.2f", stage, light[0],
+                       light[1], light[2]);
+        else
+            Log::Write("lighting: first ship or vehicle whose stages ignore the light (TCiv4MechNonShader) lit through "
+                       "one more texture stage (%u)", stage);
+    }
+    return true;
+}
+
+void Lighting::EndLitStage()
+{
+    LitStage& s = m_litStage;
+    if (!s.on)
+        return;
+    s.on = false;
+    for (int k = 0; k < 8; ++k)
+        m_dev->SetTextureStageState(s.stage, kScaledStates[k], s.states[k]);
+    m_dev->SetTexture(s.stage, s.texture);
+    if (s.texture)
+        s.texture->Release();
+    s.texture = nullptr;
+    if (s.next)
+    {
+        m_dev->SetTextureStageState(s.stage + 1, D3DTSS_COLOROP, s.nextColor);
+        m_dev->SetTextureStageState(s.stage + 1, D3DTSS_ALPHAOP, s.nextAlpha);
+    }
+    if (s.material)
+    {
+        m_dev->SetMaterial(&s.saved);
+        m_dev->SetRenderState(D3DRS_COLORVERTEX, s.colorVertex);
+    }
+    if (s.ownLight)
+    {
+        m_dev->LightEnable(kOwnLight, s.oldEnable);
+        if (s.hadLight)
+            m_dev->SetLight(kOwnLight, &s.oldLight);
+        m_dev->SetRenderState(D3DRS_NORMALIZENORMALS, s.normalize);
     }
 }
 
@@ -806,6 +1154,8 @@ void Lighting::RestoreHeadroom()
 
 void Lighting::Restore()
 {
+    EndScaled(m_shipPart);
+    EndLitStage();
     for (int i = m_count - 1; i >= 0; --i)
     {
         const Saved& s = m_saved[i];
@@ -815,6 +1165,18 @@ void Lighting::Restore()
             m_dev->SetPixelShaderConstantF(s.reg, s.value, 1);
     }
     m_count = 0;
+    if (m_gamePs)
+    {
+        m_dev->SetPixelShader(m_gamePs);
+        m_gamePs->Release();
+        m_gamePs = nullptr;
+        m_dev->SetTexture(6, m_gameTex6);
+        if (m_gameTex6)
+            m_gameTex6->Release();
+        m_gameTex6 = nullptr;
+        for (int k = 0; k < 8; ++k)
+            m_dev->SetSamplerState(6, kHillSamplerStates[k], m_gameSamp6[k]);
+    }
     if (m_gameVs)
     {
         m_dev->SetVertexShader(m_gameVs);
@@ -824,6 +1186,11 @@ void Lighting::Restore()
     for (int i = m_lightCount - 1; i >= 0; --i)
         m_dev->SetLight(m_lights[i].index, &m_lights[i].light);
     m_lightCount = 0;
+    if (m_emissiveOn)
+    {
+        m_emissiveOn = false;
+        m_dev->SetMaterial(&m_emissiveMaterial);
+    }
     RestoreHeadroom();
 }
 

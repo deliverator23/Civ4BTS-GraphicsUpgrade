@@ -4,7 +4,7 @@
 // by the change of light (Lighting::DecalLight, as the roads take it; 1 = as drawn).
 //
 // A coast wave is a strip of foam: the crest texture (DecalBase) slides across it, blended over the base texture
-// (WaveBase, transparent in Colonization's and BtS's art) by the crest's alpha; the strip's vertex opacity and the fog
+// (WaveBase, transparent in the art) by the crest's alpha; the strip's vertex opacity and the fog
 // of war apply. The base layer has its own animated offset, which nothing shows; a wave model can use it to carry an
 // opacity instead: an offset of 10 + opacity (or its negative; the texture repeats every 1, so a whole number of
 // repeats samples the same) multiplies the foam's opacity, so the wave can fade in and out over its cycle, whatever

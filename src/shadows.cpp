@@ -18,6 +18,8 @@
 #include "river_ps.h"
 #include "river_vs.h"
 #include "shadow_blur_ps.h"
+#include "sun_depth_ps.h"
+#include "sun_depth_vs.h"
 #include "water_shadow_ps.h"
 #include "water_shadow_vs.h"
 #include "terrain_shadow_ps.h"
@@ -26,11 +28,19 @@
 namespace
 {
 const float kDepthRange = 4000.0f;  // sun camera depth half-range, world units
+// How far behind the terrain's surface (along the sun) a caster's part may be and still cast: trunks and feet standing
+// on it, on slopes too. Anything further behind (a forest beyond a peak) is hidden from the sun by the terrain.
+const float kSunDepthBias = 8.0f;
 // BtS's River.fx River_Shader passes (floodplain P0, river P1), by shader hash: our copies assume their exact code,
 // including a light-vector register that isn't in their constant tables (see river_shadow.hlsl).
 // (Instruction-only fingerprints, ShaderInfo::codeHash: the same in Steam's and older builds of BtS.)
 const uint64_t kRiverFloodVs = 0x9caa1986734d37b6ull, kRiverFloodPs = 0x0c6eae0ce4d270c9ull;
 const uint64_t kRiverVs = 0xface9d16cea625ceull, kRiverPs = 0xcda08ea717944639ull;
+// On a river normal map, whether it has ripples (a DWORD, Shadows::RiverRipples): {6F1B7C52-3E0A-4D0B-9A55-52D1C8E7A314}
+const GUID kRipplesData = {0x6f1b7c52, 0x3e0a, 0x4d0b, {0x9a, 0x55, 0x52, 0xd1, 0xc8, 0xe7, 0xa3, 0x14}};
+// Ripples: the normals' red or green varying by at least this much (standard deviation, of 255) over the channels.
+// BtS's map 0.8; GraphicsUpgrade\Assets' rippled one 11 to 14.
+const double kRipplesLeast = 4;
 // Shadow texture outside the shadowed area: light factor 1 (colour), coverage 0 (alpha).
 const D3DCOLOR kNoShadow = 0x00FFFFFF;
 
@@ -49,13 +59,6 @@ void Normalize(float* v)
             v[i] /= l;
 }
 
-void Cross(const float* a, const float* b, float* out)
-{
-    out[0] = a[1] * b[2] - a[2] * b[1];
-    out[1] = a[2] * b[0] - a[0] * b[2];
-    out[2] = a[0] * b[1] - a[1] * b[0];
-}
-
 float Dot(const float* a, const float* b)
 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -70,7 +73,7 @@ void WorldFromRows(const float* rows, float* w)
 }
 
 const D3DRENDERSTATETYPE kCasterStates[] = {
-    D3DRS_ZENABLE,         D3DRS_ZWRITEENABLE,    D3DRS_CULLMODE,         D3DRS_ALPHABLENDENABLE,
+    D3DRS_ZENABLE,         D3DRS_ZWRITEENABLE,    D3DRS_ZFUNC,            D3DRS_CULLMODE,         D3DRS_ALPHABLENDENABLE,
     D3DRS_SRCBLEND,        D3DRS_DESTBLEND,       D3DRS_BLENDOP,          D3DRS_COLORWRITEENABLE,
     D3DRS_FOGENABLE,       D3DRS_CLIPPLANEENABLE, D3DRS_SRGBWRITEENABLE,  D3DRS_SEPARATEALPHABLENDENABLE,
     D3DRS_STENCILENABLE,   D3DRS_SCISSORTESTENABLE};
@@ -85,8 +88,8 @@ Shadows::Shadows(IDirect3DDevice9* device) : m_dev(device)
 
 bool Shadows::EnsureShaders()
 {
-    if (m_terrainVs && m_terrainPs && m_blurPs && m_riverFloodVs && m_riverFloodPs && m_riverVs && m_riverPs && m_waterVs &&
-        m_waterPs)
+    if (m_terrainVs && m_terrainPs && m_blurPs && m_riverFloodVs && m_riverFloodPs && m_riverVs && m_riverPs &&
+        m_waterVs && m_waterPs)
         return true;
     ULONG before = DeviceRefs(m_dev);
     auto vs = [&](const BYTE* code, size_t size, IDirect3DVertexShader9** out) {
@@ -100,7 +103,8 @@ bool Shadows::EnsureShaders()
               ps(g_shadowBlurPS, sizeof(g_shadowBlurPS), &m_blurPs) &&
               vs(g_riverFloodVS, sizeof(g_riverFloodVS), &m_riverFloodVs) &&
               ps(g_riverFloodPS, sizeof(g_riverFloodPS), &m_riverFloodPs) && vs(g_riverVS, sizeof(g_riverVS), &m_riverVs) &&
-              ps(g_riverPS, sizeof(g_riverPS), &m_riverPs) && vs(g_waterShadowVS, sizeof(g_waterShadowVS), &m_waterVs) &&
+              ps(g_riverPS, sizeof(g_riverPS), &m_riverPs) &&
+              vs(g_waterShadowVS, sizeof(g_waterShadowVS), &m_waterVs) &&
               ps(g_waterShadowPS, sizeof(g_waterShadowPS), &m_waterPs);
     m_internalRefs += DeviceRefs(m_dev) - before;
     if (!ok)
@@ -130,6 +134,31 @@ bool Shadows::EnsureResources()
         enabled = false;
         return false;
     }
+    // The terrain's depth from the sun (DrawSunDepth). Without it the shadows still work, as before: casters hidden
+    // from the sun by the terrain cast too.
+    if (!m_sunDepthTried)
+    {
+        m_sunDepthTried = true;
+        before = DeviceRefs(m_dev);
+        bool depthOk = false;
+        for (D3DFORMAT fmt : {D3DFMT_D24X8, D3DFMT_D24S8, D3DFMT_D16})
+            if (SUCCEEDED(m_dev->CreateDepthStencilSurface(size, size, fmt, D3DMULTISAMPLE_NONE, 0, TRUE, &m_sunDepth,
+                                                           nullptr)))
+            {
+                depthOk = true;
+                break;
+            }
+        if (depthOk && !m_sunDepthVs)
+            depthOk = SUCCEEDED(m_dev->CreateVertexShader(Tokens(g_sunDepthVS, sizeof(g_sunDepthVS)).data(),
+                                                          &m_sunDepthVs)) &&
+                      SUCCEEDED(m_dev->CreatePixelShader(Tokens(g_sunDepthPS, sizeof(g_sunDepthPS)).data(),
+                                                         &m_sunDepthPs));
+        m_internalRefs += DeviceRefs(m_dev) - before;
+        if (!depthOk)
+            Log::Write("shadows: no %ux%u depth buffer for the sun camera; trees and units hidden from the sun by the "
+                       "terrain still cast",
+                       size, size);
+    }
     // Start the "previous frame" texture empty (no shadow) so the first frame can use it.
     SavedTarget saved;
     saved.Save(m_dev);
@@ -146,13 +175,16 @@ void Shadows::ReleaseDefault()
 {
     m_frameSetup = false;
     m_havePrev = false;
-    if (!m_cast && !m_castSurf && !m_lit && !m_litSurf && !m_blurState && !m_overlayState)
+    m_sunDepthTried = false;
+    m_sunDepthDrawn = false;
+    if (!m_cast && !m_castSurf && !m_lit && !m_litSurf && !m_blurState && !m_overlayState && !m_sunDepth)
         return;  // nothing held (also runs from the destructor after the device is gone)
     ULONG before = DeviceRefs(m_dev);
-    IUnknown* objects[] = {m_castSurf, m_cast, m_litSurf, m_lit, m_blurState, m_overlayState};
+    IUnknown* objects[] = {m_castSurf, m_cast, m_litSurf, m_lit, m_blurState, m_overlayState, m_sunDepth};
     for (IUnknown* o : objects)
         if (o)
             o->Release();
+    m_sunDepth = nullptr;
     m_castSurf = nullptr;
     m_cast = nullptr;
     m_litSurf = nullptr;
@@ -168,10 +200,13 @@ void Shadows::ReleaseAll()
     ReleaseDefault();
     IUnknown* objects[] = {m_terrainVs, m_terrainPs,   m_blurPs, m_riverFloodVs, m_riverFloodPs,
                            m_riverVs,   m_riverPs,     m_waterVs, m_waterPs, m_riverFlow,
-                           m_terrainSheetVs, m_terrainSheetPs, m_mixTex, m_stampAtlas, m_stampPlots, m_coverTex};
+                           m_terrainSheetVs, m_terrainSheetPs, m_mixTex, m_stampAtlas, m_stampPlots, m_coverTex,
+                           m_sunDepthVs, m_sunDepthPs};
     for (IUnknown* o : objects)
         if (o)
             o->Release();
+    m_sunDepthVs = nullptr;
+    m_sunDepthPs = nullptr;
     m_coverTex = nullptr;
     m_coverVersion = 0;
     m_coverSheets.clear();
@@ -586,26 +621,22 @@ void Shadows::SetupFrame(const float* vp)
                 }
             }
 
-    // Orthographic sun camera looking along the sun's travel direction.
+    // The sun camera: everything projected along the sun's travel direction onto the ground (z = water height), and
+    // the shadow texture laid on the ground along the map's x and y. So its texels stay where they are on the ground
+    // as the sun moves (the light cycle turns and tilts it a little every frame): only the shadows move, smoothly,
+    // rather than every shadow edge being drawn afresh onto a turned grid each frame, shimmering. Depth is along the
+    // sun. The sun is kept at least 6 degrees up for the projection (a lower sun's shadows would run off the map).
     float f[3] = {sunDirection[0], sunDirection[1], sunDirection[2]};
     Normalize(f);
-    float up[3] = {0, 0, 1};
-    if (std::fabs(f[2]) > 0.99f)
-        up[1] = 1, up[2] = 0;
-    float r[3], u[3];
-    Cross(f, up, r);
-    Normalize(r);
-    Cross(r, f, u);
+    const float fz = (std::min)(f[2], -0.1f);
+    const float along[2] = {-f[0] / fz, -f[1] / fz};  // ground shift per unit of height: the way shadows fall
 
-    // Fit the footprint in the sun's view, plus a margin for casters standing at the edges. Half-widths are rounded
-    // up to 64 units and the centre is snapped to whole texels, so panning doesn't make the shadows shimmer.
+    // Fit the footprint, plus a margin for casters standing at the edges. Half-widths are rounded up to 64 units and
+    // the centre is snapped to whole texels, so panning doesn't make the shadows shimmer either.
     float lo[2] = {1e30f, 1e30f}, hi[2] = {-1e30f, -1e30f};
     for (int i = 0; i < n; ++i)
-    {
-        float q[2] = {Dot(r, pts[i]), Dot(u, pts[i])};
         for (int k = 0; k < 2; ++k)
-            lo[k] = (std::min)(lo[k], q[k]), hi[k] = (std::max)(hi[k], q[k]);
-    }
+            lo[k] = (std::min)(lo[k], pts[i][k]), hi[k] = (std::max)(hi[k], pts[i][k]);
     float half[2], mid[2];
     for (int k = 0; k < 2; ++k)
     {
@@ -615,23 +646,27 @@ void Shadows::SetupFrame(const float* vp)
         {
             // Too big (zoomed far out): keep the part nearest the screen centre.
             half[k] = maxR;
-            float centre = k == 0 ? Dot(r, c) : Dot(u, c);
-            mid[k] = (std::max)(lo[k] + maxR, (std::min)(hi[k] - maxR, centre));
+            mid[k] = (std::max)(lo[k] + maxR, (std::min)(hi[k] - maxR, c[k]));
         }
         const float texel = 2.0f * half[k] / static_cast<float>(g_config.shadowSize);
         mid[k] = std::floor(mid[k] / texel) * texel;
     }
-    float cf = Dot(f, c);
+    // x' = (x + along.x (z - h) - mid.x) / half.x, y' likewise; depth = f . p, centred on the view's centre.
+    const float cf = Dot(f, c);
     float* m = m_lightVP;
+    for (int k = 0; k < 2; ++k)
+    {
+        float* row = m + 4 * k;
+        row[0] = k == 0 ? 1.0f / half[0] : 0.0f;
+        row[1] = k == 1 ? 1.0f / half[1] : 0.0f;
+        row[2] = along[k] / half[k];
+        row[3] = (-along[k] * h - mid[k]) / half[k];
+    }
     for (int i = 0; i < 3; ++i)
     {
-        m[0 + i] = r[i] / half[0];
-        m[4 + i] = u[i] / half[1];
         m[8 + i] = f[i] / (2.0f * kDepthRange);
         m[12 + i] = 0;
     }
-    m[3] = -mid[0] / half[0];
-    m[7] = -mid[1] / half[1];
     m[11] = 0.5f - cf / (2.0f * kDepthRange);
     m[15] = 1;
     mat::TextureProjection(m_lightVP, m_curShadowTex);
@@ -647,9 +682,10 @@ void Shadows::SetupFrame(const float* vp)
     SavedTarget saved;
     saved.Save(m_dev);
     m_dev->SetRenderTarget(0, m_castSurf);
-    m_dev->SetDepthStencilSurface(nullptr);
-    m_dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);
+    m_dev->SetDepthStencilSurface(m_sunDepth);
+    m_dev->Clear(0, nullptr, m_sunDepth ? D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER : D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);
     saved.Restore(m_dev);
+    m_sunDepthDrawn = false;
     m_frameSetup = true;
     if (!m_loggedSetup)
     {
@@ -896,7 +932,9 @@ bool Shadows::DrawReceiver(const ShaderInfo& vs, const ShaderInfo* ps, const std
         return false;
     const bool river = vs.codeHash == kRiverVs && ps->codeHash == kRiverPs;
     const bool riverExtras = river && (riverSun || (riverGlint > 0 && glintSky) || riverShimmer > 0);
-    if (!enabled && !terrainLight && !riverExtras)
+    const bool flood = vs.codeHash == kRiverFloodVs && ps->codeHash == kRiverFloodPs;
+    const bool floodExtras = flood && floodLight;
+    if (!enabled && !terrainLight && !riverExtras && !floodExtras)
         return false;
     // BtS's terrain shader with exactly the registers and samplers our copy assumes, or one of the two river passes.
     IDirect3DVertexShader9** ourVs = nullptr;
@@ -907,9 +945,10 @@ bool Shadows::DrawReceiver(const ShaderInfo& vs, const ShaderInfo* ps, const std
         (ps->Reg("TerrainBase", 3) == 0 || ps->Reg("TerrainBase0", 3) == 0) &&  // the older builds' name
         ps->Reg("TerrainFOWar", 3) == 1 && ps->Reg("TerrainLightmap", 3) == 2 && ps->Reg("TerrainDetail", 3) == 3)
         ourVs = &m_terrainVs, ourPs = &m_terrainPs, terrain = true;
-    else if (!enabled && !riverExtras)
-        return false;  // lighting alone: the rivers' colours are constants, so only their sun and glint need our shader
-    else if (vs.codeHash == kRiverFloodVs && ps->codeHash == kRiverFloodPs)
+    else if (!enabled && !riverExtras && !floodExtras)
+        return false;  // lighting alone: the river's colours are constants, so only its sun and glint need our shader,
+                       // and the floodplain its light
+    else if (flood)
         ourVs = &m_riverFloodVs, ourPs = &m_riverFloodPs;
     else if (river)
         ourVs = &m_riverVs, ourPs = &m_riverPs;
@@ -989,13 +1028,13 @@ bool Shadows::DrawReceiver(const ShaderInfo& vs, const ShaderInfo* ps, const std
         // River_Shader P1: what our copy adds (SetRiverConstants), BtS's values back after.
         const D3DSAMPLERSTATETYPE states[7] = {D3DSAMP_ADDRESSU,  D3DSAMP_ADDRESSV,  D3DSAMP_ADDRESSW,   D3DSAMP_MAGFILTER,
                                                D3DSAMP_MINFILTER, D3DSAMP_MIPFILTER, D3DSAMP_SRGBTEXTURE};
-        float oldLight[4], oldEye[4], oldPsc[24];
+        float oldLight[4], oldEye[4], oldPsc[28];
         DWORD oldSamp[2][7], oldMip = D3DTEXF_NONE;
         IDirect3DBaseTexture9* oldTex[2] = {};
         const DWORD stages[2] = {3, 5};  // the flow map, the sky texture
         m_dev->GetVertexShaderConstantF(12, oldLight, 1);
         m_dev->GetVertexShaderConstantF(24, oldEye, 1);
-        m_dev->GetPixelShaderConstantF(12, oldPsc, 6);
+        m_dev->GetPixelShaderConstantF(12, oldPsc, 7);
         m_dev->GetSamplerState(0, D3DSAMP_MIPFILTER, &oldMip);
         for (int s = 0; s < 2; ++s)
         {
@@ -1007,7 +1046,7 @@ bool Shadows::DrawReceiver(const ShaderInfo& vs, const ShaderInfo* ps, const std
         hr = DrawShadowed(*ourVs, *ourPs, draw, false);
         m_dev->SetVertexShaderConstantF(12, oldLight, 1);
         m_dev->SetVertexShaderConstantF(24, oldEye, 1);
-        m_dev->SetPixelShaderConstantF(12, oldPsc, 6);
+        m_dev->SetPixelShaderConstantF(12, oldPsc, 7);
         m_dev->SetSamplerState(0, D3DSAMP_MIPFILTER, oldMip);
         for (int s = 0; s < 2; ++s)
         {
@@ -1018,10 +1057,97 @@ bool Shadows::DrawReceiver(const ShaderInfo& vs, const ShaderInfo* ps, const std
                 oldTex[s]->Release();
         }
     }
+    else if (flood)
+    {
+        // River_Shader P0: the change of light (PS c12; 1 = as BtS), BtS's value back after.
+        float oldLight[4];
+        m_dev->GetPixelShaderConstantF(12, oldLight, 1);
+        const float light[4] = {floodLight ? floodLight[0] : 1.0f, floodLight ? floodLight[1] : 1.0f,
+                                floodLight ? floodLight[2] : 1.0f, 1.0f};
+        m_dev->SetPixelShaderConstantF(12, light, 1);
+        hr = DrawShadowed(*ourVs, *ourPs, draw, false);
+        m_dev->SetPixelShaderConstantF(12, oldLight, 1);
+        if (floodLight && !m_loggedFloodLight)
+        {
+            m_loggedFloodLight = true;
+            Log::Write("lighting: first floodplain lit by the terrain's change of light (BtS draws it unlit)");
+        }
+    }
     else
         hr = DrawShadowed(*ourVs, *ourPs, draw, terrain);
+    if (terrain && enabled && m_frameSetup && SUCCEEDED(hr))
+        DrawSunDepth(draw);
     ++m_frameReceivers;
     return true;
+}
+
+void Shadows::DrawSunDepth(const std::function<HRESULT()>& draw)
+{
+    if (!m_sunDepth || !m_sunDepthVs || !m_sunDepthPs)
+        return;
+    const D3DRENDERSTATETYPE states[] = {D3DRS_ZENABLE,          D3DRS_ZWRITEENABLE,     D3DRS_ZFUNC,
+                                         D3DRS_CULLMODE,         D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE,
+                                         D3DRS_COLORWRITEENABLE, D3DRS_FOGENABLE,        D3DRS_CLIPPLANEENABLE,
+                                         D3DRS_STENCILENABLE,    D3DRS_SCISSORTESTENABLE, D3DRS_DEPTHBIAS,
+                                         D3DRS_SLOPESCALEDEPTHBIAS};
+    DWORD old[sizeof(states) / sizeof(states[0])];
+    for (size_t k = 0; k < sizeof(states) / sizeof(states[0]); ++k)
+        m_dev->GetRenderState(states[k], &old[k]);
+    IDirect3DVertexShader9* oldVs = nullptr;
+    IDirect3DPixelShader9* oldPs = nullptr;
+    m_dev->GetVertexShader(&oldVs);
+    m_dev->GetPixelShader(&oldPs);
+    float oldVsc[20], rows[12], world[16], wvp[20];
+    m_dev->GetVertexShaderConstantF(0, oldVsc, 5);
+    m_dev->GetVertexShaderConstantF(4, rows, 3);  // BtS's mtxWorld
+    WorldFromRows(rows, world);
+    mat::Mul(m_lightVP, world, wvp);
+    wvp[16] = kSunDepthBias / (2.0f * kDepthRange);  // c4.x, in the sun camera's depth units
+    wvp[17] = wvp[18] = wvp[19] = 0;
+
+    SavedTarget saved;
+    saved.Save(m_dev);
+    m_dev->SetRenderTarget(0, m_castSurf);
+    m_dev->SetDepthStencilSurface(m_sunDepth);
+    m_dev->SetVertexShader(m_sunDepthVs);
+    m_dev->SetPixelShader(m_sunDepthPs);
+    m_dev->SetVertexShaderConstantF(0, wvp, 5);
+    m_dev->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
+    m_dev->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
+    m_dev->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+    m_dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    m_dev->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    m_dev->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    m_dev->SetRenderState(D3DRS_COLORWRITEENABLE, 0);
+    m_dev->SetRenderState(D3DRS_FOGENABLE, FALSE);
+    m_dev->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
+    m_dev->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+    m_dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    // Slopes steep to the sun change depth fast across a texel: push them back more, so a unit on one still casts.
+    const float slope = 2.0f, none = 0.0f;
+    DWORD slopeBits, noneBits;
+    memcpy(&slopeBits, &slope, 4);
+    memcpy(&noneBits, &none, 4);
+    m_dev->SetRenderState(D3DRS_DEPTHBIAS, noneBits);
+    m_dev->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS, slopeBits);
+    if (SUCCEEDED(draw()))
+        m_sunDepthDrawn = true;
+    m_dev->SetVertexShaderConstantF(0, oldVsc, 5);
+    m_dev->SetVertexShader(oldVs);
+    m_dev->SetPixelShader(oldPs);
+    if (oldVs)
+        oldVs->Release();
+    if (oldPs)
+        oldPs->Release();
+    for (size_t k = 0; k < sizeof(states) / sizeof(states[0]); ++k)
+        m_dev->SetRenderState(states[k], old[k]);
+    saved.Restore(m_dev);
+    if (m_sunDepthDrawn && !m_loggedSunDepth)
+    {
+        m_loggedSunDepth = true;
+        Log::Write("shadows: the terrain drawn into the sun camera's depth: trees and units it hides from the sun cast "
+                   "no shadow");
+    }
 }
 
 void Shadows::SetRiverConstants()
@@ -1108,11 +1234,11 @@ void Shadows::SetRiverConstants()
     // about 4.9 seconds), so they shift against each other; riverShimmer texels each way, in texture units (the
     // normal map's size). Read with mipmaps, so fine ripples don't flicker and crawl when zoomed out.
     float shimmer[8] = {};
-    IDirect3DTexture9* flow = riverShimmer > 0 ? RiverFlow() : nullptr;
+    IDirect3DTexture9* flow = riverShimmer > 0 || sky ? RiverFlow() : nullptr;  // its alpha keeps the glint to the water
     IDirect3DBaseTexture9* normals = nullptr;
     m_dev->GetTexture(0, &normals);
     D3DSURFACE_DESC desc = {};
-    if (flow && normals && normals->GetType() == D3DRTYPE_TEXTURE &&
+    if (riverShimmer > 0 && flow && normals && normals->GetType() == D3DRTYPE_TEXTURE &&
         SUCCEEDED(static_cast<IDirect3DTexture9*>(normals)->GetLevelDesc(0, &desc)) && desc.Width && desc.Height)
     {
         const float t = g_config.waterTime >= 0 ? g_config.waterTime : (GetTickCount() - m_riverStart) / 1000.0f;
@@ -1121,15 +1247,77 @@ void Shadows::SetRiverConstants()
         const float s[8] = {a / desc.Width, a / desc.Height, b / desc.Width, b / desc.Height, 0.41f, 0, 0, 0};
         memcpy(shimmer, s, sizeof(s));
     }
+    m_dev->SetPixelShaderConstantF(16, shimmer, 2);
+    // No glint off a normal map without ripples (river_shadow.hlsl says why).
+    if (sky && !(normals && normals->GetType() == D3DRTYPE_TEXTURE && RiverRipples(static_cast<IDirect3DTexture9*>(normals))))
+    {
+        const float none[4] = {};
+        m_dev->SetPixelShaderConstantF(12, none, 1);
+    }
     if (normals)
         normals->Release();
-    m_dev->SetPixelShaderConstantF(16, shimmer, 2);
     m_dev->SetTexture(3, flow);
     const DWORD flowValues[7] = {D3DTADDRESS_WRAP, D3DTADDRESS_WRAP, D3DTADDRESS_WRAP, D3DTEXF_LINEAR,
                                  D3DTEXF_LINEAR,   D3DTEXF_NONE,     FALSE};
     for (int k = 0; k < 7; ++k)
         m_dev->SetSamplerState(3, states[k], flowValues[k]);
     m_dev->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+}
+
+bool Shadows::RiverRipples(IDirect3DTexture9* normals)
+{
+    DWORD known = 0, size = sizeof(known);
+    if (SUCCEEDED(normals->GetPrivateData(kRipplesData, &known, &size)) && size == sizeof(known))
+        return known != 0;
+    // Read at the flow map's texels that are in a channel, so banks and other paint in the map don't count.
+    D3DSURFACE_DESC d = {};
+    D3DLOCKED_RECT lr = {};
+    normals->GetLevelDesc(0, &d);
+    const bool dxt1 = d.Format == D3DFMT_DXT1;
+    const bool dxt = dxt1 || d.Format == D3DFMT_DXT2 || d.Format == D3DFMT_DXT3 || d.Format == D3DFMT_DXT4 ||
+                     d.Format == D3DFMT_DXT5;
+    const bool rgb32 = d.Format == D3DFMT_A8R8G8B8 || d.Format == D3DFMT_X8R8G8B8;
+    double sum[2] = {}, squares[2] = {}, spread = 0;
+    unsigned count = 0;
+    if ((dxt || rgb32) && SUCCEEDED(normals->LockRect(0, &lr, nullptr, D3DLOCK_READONLY | D3DLOCK_NO_DIRTY_UPDATE)))
+    {
+        for (unsigned y = 0; y < kRiverFlowHeight; ++y)
+            for (unsigned x = 0; x < kRiverFlowWidth; ++x)
+            {
+                if (g_riverFlow[(y * kRiverFlowWidth + x) * 4 + 2] < 128)
+                    continue;
+                const UINT tx = (2 * x + 1) * d.Width / (2 * kRiverFlowWidth);
+                const UINT ty = (2 * y + 1) * d.Height / (2 * kRiverFlowHeight);
+                const uint8_t* row = static_cast<const uint8_t*>(lr.pBits) + static_cast<size_t>(lr.Pitch) * (dxt ? ty / 4 : ty);
+                double c[2];  // red, green
+                if (dxt)
+                {
+                    // the block's two end colours (5:6:5), and how far this texel is from the first to the second
+                    uint16_t ends[2];
+                    const uint8_t* block = row + (tx / 4) * (dxt1 ? 8 : 16) + (dxt1 ? 0 : 8);
+                    memcpy(ends, block, sizeof(ends));
+                    const int index = block[4 + ty % 4] >> (tx % 4 * 2) & 3;
+                    const bool three = dxt1 && ends[0] <= ends[1];  // 3 colours and black (read as the middle one)
+                    const double to = index < 2 ? index : three ? 0.5 : (index - 1) / 3.0;
+                    c[0] = ((ends[0] >> 11) * (1 - to) + (ends[1] >> 11) * to) * 255 / 31;
+                    c[1] = ((ends[0] >> 5 & 63) * (1 - to) + (ends[1] >> 5 & 63) * to) * 255 / 63;
+                }
+                else
+                    c[0] = row[tx * 4 + 2], c[1] = row[tx * 4 + 1];
+                for (int k = 0; k < 2; ++k)
+                    sum[k] += c[k], squares[k] += c[k] * c[k];
+                ++count;
+            }
+        normals->UnlockRect(0);
+    }
+    for (int k = 0; k < 2 && count; ++k)
+        spread = (std::max)(spread, std::sqrt((std::max)(0.0, squares[k] / count - sum[k] / count * (sum[k] / count))));
+    known = spread >= kRipplesLeast ? 1 : 0;
+    normals->SetPrivateData(kRipplesData, &known, sizeof(known), 0);
+    Log::Write("rivers: normal map %ux%u %s (variation %.1f of 255): %s", d.Width, d.Height,
+               !count ? "can't be read" : known ? "has ripples" : "is flat", spread,
+               known ? "the glint comes off its ripples" : "no glint (it would mirror the sun as one sheet)");
+    return known != 0;
 }
 
 IDirect3DTexture9* Shadows::RiverFlow()
@@ -1146,7 +1334,7 @@ IDirect3DTexture9* Shadows::RiverFlow()
         if (m_riverFlow)
             m_riverFlow->Release();
         m_riverFlow = nullptr;
-        Log::Write("rivers: making the flow map failed; their ripples stay still");
+        Log::Write("rivers: making the flow map failed; their ripples stay still, and the glint falls on the banks too");
         return nullptr;
     }
     // RGBA bytes -> A8R8G8B8 (B, G, R, A in memory).
@@ -1762,8 +1950,13 @@ bool Shadows::AfterDraw(const ShaderInfo* vs, bool fixedFunction, const std::fun
         m_dev->GetRenderState(kCasterStates[k], &oldStates[k]);
 
     m_dev->SetRenderTarget(0, m_castSurf);
-    m_dev->SetDepthStencilSurface(nullptr);
-    m_dev->SetRenderState(D3DRS_ZENABLE, FALSE);
+    // Tested against the terrain's depth from the sun (DrawSunDepth) when this frame's terrain is in it: what the
+    // terrain hides from the sun (a forest beyond a peak) casts nothing. The coverage has no depth of its own, so it
+    // would otherwise land on the sunlit slope in front.
+    const bool depthTest = m_sunDepth && m_sunDepthDrawn;
+    m_dev->SetDepthStencilSurface(depthTest ? m_sunDepth : nullptr);
+    m_dev->SetRenderState(D3DRS_ZENABLE, depthTest ? D3DZB_TRUE : D3DZB_FALSE);
+    m_dev->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
     m_dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
     m_dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
     m_dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);

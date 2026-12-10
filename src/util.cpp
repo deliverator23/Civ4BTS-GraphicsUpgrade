@@ -496,6 +496,7 @@ void LoadConfig()
     }
     g_config.chainDll = IniString(ini, L"general", L"ChainDll", L"");
     g_config.games = IniString(ini, L"general", L"Games", L"bts");
+    g_config.assetOverrides = IniInt(ini, L"general", L"AssetOverrides", 1) != 0;
     g_config.dumpShaders = IniInt(ini, L"debug", L"DumpShaders", 0) != 0;
     g_config.tracesEnabled = IniInt(ini, L"debug", L"Traces", 0) != 0;
     g_config.hillShadowBounds = IniInt(ini, L"debug", L"HillShadowBounds", 1) != 0;
@@ -839,6 +840,7 @@ void LoadConfig()
                  g_config.buildingLightRange);
         g_settingsWarnings.push_back(msg);
     }
+    g_config.emissiveFollowsLight = IniInt(ini, L"lighting", L"EmissiveFollowsLight", 1) != 0;
     if (g_config.lightCycleOn && ((g_config.lightCycle.empty() && g_config.lightCycleAmbient.empty() &&
                                    g_config.lightCycleDirection.empty() && g_config.lightCycleAngles.empty() &&
                                    !g_config.sunPath) ||

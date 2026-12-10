@@ -8,10 +8,10 @@
 //   mtxReflection                texture projection of the mirrored view-projection (as the reflection pass)
 //   mtxRefraction                texture projection of the view-projection (a screen-space lookup)
 //   mtxWaterTexture1/2           normal-map scale and scroll from Colonization's CIV4WaterPlaneInfos.xml
-// Textures: Colonization's normal map and environment cube (GraphicsUpgrade\water_normal.dds and water_env.dds, or
-// read from a Colonization install's Art0.FPK; loaded with the game's own d3dx9_33.dll), BtS's coast fade and fog of war,
-// the reflection, and a refraction texture copied from the back buffer just before the ships are drawn (BtS has drawn
-// the sea floor by then).
+// Textures: the normal map and environment cube (water_normal.dds and water_env.dds in
+// GraphicsUpgrade\Assets\Art\GraphicsUpgrade, or a mod's; loaded with the game's own d3dx9_33.dll), BtS's coast fade
+// and fog of war, the reflection, and a refraction texture copied from the back buffer just before the ships are drawn
+// (BtS has drawn the sea floor by then).
 #pragma once
 #include "common.h"
 #include "trace.h"
@@ -46,7 +46,7 @@ public:
     // Caustics can be drawn (their shaders and textures loaded, and switched on): the shore texture is wanted.
     bool ShoreWanted() const { return m_shorePs && m_caustic[0] && g_config.caustics > 0; }
     // Where the glint's light is for a view (vp: world -> clip, register form), from sunDirection and dayFraction
-    // ([water] GlintFollowsSun): xyz towards it (unit), w how bright the glint is (GlintFade). Colonization's painted
+    // ([water] GlintFollowsSun): xyz towards it (unit), w how bright the glint is (GlintFade). The sky texture's painted
     // sun without a sun to follow. The sea's glint and wave shading use it, and the rivers' glint.
     void GlintLight(const float vp[16], float toLight[4]) const;
     // The sea's glint for a view, for the rivers' too: the sky texture (its alpha the painted sun; null if the water
@@ -103,7 +103,7 @@ private:
     IDirect3DVertexShader9* m_shoreVs = nullptr;  // water.hlsl with SHORE (Shader Model 3)
     IDirect3DPixelShader9* m_shorePs = nullptr;
     ShaderInfo m_shoreVsInfo, m_shorePsInfo;
-    IDirect3DTexture9* m_caustic[2] = {};  // Civilization V's caustic networks
+    IDirect3DTexture9* m_caustic[2] = {};  // the caustic networks
     bool m_loggedShore = false;
     // GlintFollowsSun=1 with the light cycle: how far round the glint has gone, right to left (0 and 1 behind the
     // camera, 0.5 the middle of the view), the sun's by day and the moon's by night (from dayFraction).
