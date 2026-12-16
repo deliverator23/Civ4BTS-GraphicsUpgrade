@@ -4,10 +4,16 @@
 // work at each Present; and the frame time. GPU: GraphicsUpgrade's own whole passes (the hill shadow mask, the
 // shadow blur), with timestamp queries read back a few frames later so nothing waits for the GPU. Where the driver
 // has no timestamp queries, only the CPU side is reported.
+//
+// Also GPU time a frame by kind of draw (Part: the terrain, the water, ...), each draw bracketed by timestamps and the
+// spans summed over the frame. Only one frame in kPartEvery is timed this way, so the timestamps' own cost stays
+// small. The spans of single draws overlap a little as the GPU works on several at once: a guide to where the time
+// goes, not exact.
 #pragma once
 #include "common.h"
 
 #include <string>
+#include <vector>
 
 class Perf
 {
@@ -33,6 +39,34 @@ public:
     void Begin(Pass pass) { Stamp(pass, 0); }
     void End(Pass pass) { Stamp(pass, 1); }
     void Cancel(Pass pass);  // bracketed, but the pass didn't run after all
+
+    // Kinds of draws timed on the GPU, summed over a frame.
+    enum Part
+    {
+        kPartTerrain,     // the ground drawn with our shaders (Shadows::DrawReceiver)
+        kPartWater,       // the reflective water (Water::Draw)
+        kPartReflection,  // models redrawn into the reflection (Reflection::AfterDraw)
+        kPartCasters,     // models drawn into the sun's depth (Shadows::AfterDraw)
+        kPartRefraction,  // the screen copied for the water's refraction
+        kPartGame,        // BtS's own draws, unchanged
+        kParts
+    };
+    int BeginPart(Part part);                    // a token for EndPart; -1 when this frame isn't timed
+    void EndPart(int token, bool keep = true);   // keep false: the draw didn't happen after all
+    class PartScope
+    {
+    public:
+        PartScope(Perf& perf, Part part) : m_perf(perf), m_token(perf.BeginPart(part)) {}
+        ~PartScope() { m_perf.EndPart(m_token, m_keep); }
+        void Drop() { m_keep = false; }
+        PartScope(const PartScope&) = delete;
+        PartScope& operator=(const PartScope&) = delete;
+
+    private:
+        Perf& m_perf;
+        int m_token;
+        bool m_keep = true;
+    };
     // A new hill shadow mask, and why (TerrainNormals::kHill* bits: first, new terrain, sun, darkness, view).
     void CountHillBuild(int why)
     {
@@ -57,11 +91,22 @@ public:
 
 private:
     static const int kRing = 4;  // frames in flight: a frame's queries are read kRing frames later
+    static const int kPartEvery = 8;      // one frame in this many has its parts timed
+    static const int kPartStamps = 1024;  // timestamps a slot may use for them
+    struct Span
+    {
+        int part, q0, q1;  // part -1: dropped
+    };
     struct Slot
     {
         IDirect3DQuery9 *disjoint = nullptr, *frequency = nullptr, *stamps[kPasses][2] = {};
         bool issued[kPasses][2] = {}, pending = false;
+        IDirect3DQuery9* partStamps[kPartStamps] = {};  // made as needed
+        int partMade = 0, partUsed = 0;
+        bool parts = false;  // this frame's parts are timed
+        std::vector<Span> spans;
     };
+    int NextPartStamp(Slot& slot);  // an issued timestamp's index, or -1
     void Stamp(Pass pass, int end);
     bool EnsureQueries();
     void Collect(Slot& slot, bool wait);
@@ -80,4 +125,7 @@ private:
     double m_drawSeconds = 0, m_gameDrawSeconds = 0, m_presentSeconds = 0;
     double m_gpuMs[kPasses] = {};
     unsigned m_gpuCount[kPasses] = {};
+    unsigned m_partTick = 0, m_partFrames = 0;  // frames counted / timed with parts (and read back)
+    double m_partMs[kParts] = {};
+    unsigned m_partDraws[kParts] = {};
 };

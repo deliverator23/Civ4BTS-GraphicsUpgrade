@@ -61,6 +61,50 @@ void Perf::Cancel(Pass pass)
     s.issued[pass][0] = s.issued[pass][1] = false;
 }
 
+int Perf::NextPartStamp(Slot& s)
+{
+    if (s.partUsed >= kPartStamps)
+        return -1;
+    if (s.partUsed == s.partMade)
+    {
+        const ULONG before = DeviceRefs(m_dev);
+        if (FAILED(m_dev->CreateQuery(D3DQUERYTYPE_TIMESTAMP, &s.partStamps[s.partMade])))
+            return -1;
+        m_internalRefs += DeviceRefs(m_dev) - before;
+        ++s.partMade;
+    }
+    const int q = s.partUsed++;
+    s.partStamps[q]->Issue(D3DISSUE_END);
+    return q;
+}
+
+int Perf::BeginPart(Part part)
+{
+    if (!m_inFrame || !m_gpu)
+        return -1;
+    Slot& s = m_slots[m_slot];
+    if (!s.parts)
+        return -1;
+    const int q = NextPartStamp(s);
+    if (q < 0)
+        return -1;
+    s.spans.push_back({part, q, -1});
+    return static_cast<int>(s.spans.size()) - 1;
+}
+
+void Perf::EndPart(int token, bool keep)
+{
+    if (token < 0 || !m_inFrame)
+        return;
+    Slot& s = m_slots[m_slot];
+    if (!s.parts || token >= static_cast<int>(s.spans.size()))
+        return;
+    Span& span = s.spans[token];
+    span.q1 = keep ? NextPartStamp(s) : -1;
+    if (span.q1 < 0)
+        span.part = -1;
+}
+
 void Perf::StartFrame()
 {
     const double now = Now();
@@ -76,6 +120,9 @@ void Perf::StartFrame()
         Collect(s, false);  // issued kRing frames ago
     for (auto& pass : s.issued)
         pass[0] = pass[1] = false;
+    s.spans.clear();
+    s.partUsed = 0;
+    s.parts = m_partTick++ % kPartEvery == 0;
     s.disjoint->Issue(D3DISSUE_BEGIN);
     m_inFrame = true;
 }
@@ -123,11 +170,30 @@ void Perf::Collect(Slot& s, bool wait)
             ++m_gpuCount[p];
         }
     }
+    if (!s.parts)
+        return;
+    // The parts: only a frame whose every span came back, so none is short.
+    double ms[kParts] = {};
+    unsigned draws[kParts] = {};
+    for (const Span& span : s.spans)
+    {
+        if (span.part < 0)
+            continue;
+        UINT64 t0 = 0, t1 = 0;
+        if (!get(s.partStamps[span.q0], &t0, sizeof(t0)) || !get(s.partStamps[span.q1], &t1, sizeof(t1)))
+            return;
+        if (t1 >= t0)
+            ms[span.part] += 1000.0 * static_cast<double>(t1 - t0) / static_cast<double>(frequency);
+        ++draws[span.part];
+    }
+    for (int p = 0; p < kParts; ++p)
+        m_partMs[p] += ms[p], m_partDraws[p] += draws[p];
+    ++m_partFrames;
 }
 
 std::string Perf::Summary()
 {
-    char buf[768];
+    char buf[1280];
     const double frames = m_frames ? m_frames : 1;
     const double ours = (m_drawSeconds - m_gameDrawSeconds + m_presentSeconds) * 1000.0 / frames;
     int n = snprintf(buf, sizeof(buf),
@@ -143,6 +209,18 @@ std::string Perf::Summary()
         for (int p = 0; p < kPasses && n > 0 && n < static_cast<int>(sizeof(buf)); ++p)
             n += snprintf(buf + n, sizeof(buf) - n, m_gpuCount[p] ? "; GPU %s %.3f ms each" : "; GPU %s: no results",
                           kNames[p], m_gpuCount[p] ? m_gpuMs[p] / m_gpuCount[p] : 0.0);
+    static const char* const kPartNames[kParts] = {"terrain",           "water", "reflection", "sun shadow casters",
+                                                   "refraction copy", "BtS's own draws"};
+    if (m_gpu && m_partFrames && n > 0 && n < static_cast<int>(sizeof(buf)))
+    {
+        n += snprintf(buf + n, sizeof(buf) - n, "; GPU a frame (%u frames timed)", m_partFrames);
+        for (int p = 0; p < kParts && n > 0 && n < static_cast<int>(sizeof(buf)); ++p)
+            n += snprintf(buf + n, sizeof(buf) - n, "%s %s %.3f ms (%.0f draws)", p ? "," : ":", kPartNames[p],
+                          m_partMs[p] / m_partFrames, static_cast<double>(m_partDraws[p]) / m_partFrames);
+    }
+    m_partFrames = 0;
+    for (int p = 0; p < kParts; ++p)
+        m_partMs[p] = 0, m_partDraws[p] = 0;
     m_frames = m_hillBuilds = 0;
     for (unsigned& w : m_hillWhy)
         w = 0;
@@ -165,6 +243,11 @@ void Perf::ReleaseAll()
         for (IDirect3DQuery9** q : all)
             if (*q)
                 (*q)->Release(), *q = nullptr;
+        for (int i = 0; i < s.partMade; ++i)
+            s.partStamps[i]->Release(), s.partStamps[i] = nullptr;
+        s.partMade = s.partUsed = 0;
+        s.spans.clear();
+        s.parts = false;
         s.pending = false;
     }
     m_internalRefs = 0;

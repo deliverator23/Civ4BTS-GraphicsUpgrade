@@ -102,7 +102,7 @@ private:
     template <class Draw> bool TerrainDebug(Draw& draw, HRESULT& hr);
     bool DrawingToBackBuffer();
     float UnitGround(const ShaderInfo* vs);
-    bool RigidShipPart();
+    bool RigidShipPart(DWORD blend, DWORD fvf);  // the draw's vertex blending and FVF
     const ShaderInfo* CurrentPixelShader();
     // Selection circles under ships: BtS draws them at water level before the water, so the reflective, dynamic water
     // would show them refracted beneath its surface. Such draws are held back and replayed straight after the water.
@@ -111,6 +111,12 @@ private:
     void ReplayDeferred();
     void ReleaseDeferredBlocks();  // the held-back draws' state blocks
     void DropDeferred();           // those, the sea resources' and the replay state block (before Reset, at the end)
+    // The held draws' state blocks (D3DSBT_ALL) come from a pool and go back to it, captured again rather than made
+    // afresh for each draw each frame (CreateStateBlock is one of D3D9's dearest calls).
+    IDirect3DStateBlock9* TakeStateBlock(uint32_t& lightGen);  // the device's state now, or nullptr
+    void ReturnStateBlock(IDirect3DStateBlock9* block, uint32_t lightGen);
+    void ReleaseStateBlock(IDirect3DStateBlock9* block);  // for good, keeping m_deferRefs right
+    void TrimStateBlocks(bool all);  // at a Present: those unused through the frame (all: every one)
     // Sea resources (whales, fish, clams...): skinned models BtS draws after the water, over the sea, too late for the
     // water's reflection and its view under the surface, which ships (drawn before the water) are in. Each is drawn as
     // BtS draws it, and kept (KeepSeaModel) to be drawn into the next frame's reflection and refraction before that
@@ -173,6 +179,7 @@ private:
     struct DeferredDraw
     {
         IDirect3DStateBlock9* state;  // everything the draw used (D3DSBT_ALL), applied again to replay it
+        uint32_t lightGen;            // m_lightGen when the block was made (TakeStateBlock)
         D3DMATRIX worlds[4];          // vertex-blend world matrices
         bool indexed;
         D3DPRIMITIVETYPE type;
@@ -191,6 +198,18 @@ private:
     void ReleaseSeaDraws(std::vector<SeaDraw>& draws);
     IDirect3DStateBlock9* m_replayState = nullptr;  // the game's state around a replay
     ULONG m_deferRefs = 0;  // device references held by those state blocks (see Release)
+    struct PooledBlock
+    {
+        IDirect3DStateBlock9* block;
+        uint32_t lightGen;
+        bool used;  // taken since the last Present
+    };
+    std::vector<PooledBlock> m_blockPool;
+    // A light slot the game hasn't used before bumps m_lightGen: Capture doesn't take in lights that didn't exist when
+    // its block was made, so a pooled block from before is made again.
+    std::vector<uint8_t> m_lightSlotsSeen;
+    uint32_t m_lightGen = 0;
+    void NoteLightSlot(DWORD index);
     uint32_t m_frameDeferred = 0;
     uint32_t m_frameWaterDraws = 0;
     bool m_waterLastFrame = false;  // the last frame drew water: rigid ship meshes are looked for (RigidShipPart)

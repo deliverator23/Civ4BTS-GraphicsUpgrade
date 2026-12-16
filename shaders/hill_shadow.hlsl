@@ -41,7 +41,9 @@ float4 PSMain(float2 uv : TEXCOORD0) : COLOR
     float soft = f4Shade.x;
     for (int i = 0; i < 192; ++i)
     {
-        if (i >= f4Step.w || z > f4Shade.z)
+        // Past the steps, above the highest ground, or already in full shadow (shade only grows, and is clamped to 1):
+        // no further step can change the result.
+        if (i >= f4Step.w || z > f4Shade.z || shade >= 1)
             break;
         p += f4Step.xy;
         z += f4Step.z;

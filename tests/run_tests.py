@@ -1884,6 +1884,9 @@ def main():
     check(timing is not None and 'GraphicsUpgrade CPU' in timing.group(0) and
           ('GPU hill shadow mask' in timing.group(0) or 'no timestamp queries' in hlog),
           f"timing logged as the device goes: {timing.group(0) if timing else None}")
+    check(timing is not None and (('GPU a frame' in timing.group(0) and 'terrain' in timing.group(0) and
+                                   "BtS's own draws" in timing.group(0)) or 'no timestamp queries' in hlog),
+          'the timing line gives GPU time a frame by kind of draw (terrain, water, ..., BtS\'s own)')
 
     # Building shadows: a lit, depth-writing fixed-function mesh casts with BuildingShadows=1, not with 0.
     b_on, _ = shadow_run('on', 1, 'building', '', buildings=1)

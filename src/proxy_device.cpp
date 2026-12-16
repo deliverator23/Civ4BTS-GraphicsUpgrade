@@ -317,6 +317,7 @@ HRESULT ProxyDevice::Present(CONST RECT* pSourceRect, CONST RECT* pDestRect, HWN
     // This frame's sea resources wait for the next frame's water; last frame's, if this frame drew no water, go.
     ReleaseSeaDraws(m_seaReplay);
     m_seaReplay.swap(m_seaHeld);
+    TrimStateBlocks(false);
     bool* effects[5] = {&m_refl.enabled, &m_water.enabled, &m_shadows.enabled, &m_light.enabled, &m_aniso};
     if (m_compareStep == 1)
     {
@@ -774,6 +775,7 @@ HRESULT ProxyDevice::SetLight(DWORD Index, CONST D3DLIGHT9* pLight)
                    Index, l.Type, l.Diffuse.r, l.Diffuse.g, l.Diffuse.b, l.Ambient.r, l.Ambient.g, l.Ambient.b,
                    l.Specular.r, l.Specular.g, l.Specular.b, l.Direction.x, l.Direction.y, l.Direction.z);
     }
+    NoteLightSlot(Index);
     return m_real->SetLight(Index, pLight);
 }
 
@@ -781,7 +783,23 @@ HRESULT ProxyDevice::LightEnable(DWORD Index, BOOL Enable)
 {
     if (Enable)
         m_light.NoteLightSlot(Index);
+    NoteLightSlot(Index);
     return m_real->LightEnable(Index, Enable);
+}
+
+void ProxyDevice::NoteLightSlot(DWORD index)
+{
+    if (index < m_lightSlotsSeen.size() && m_lightSlotsSeen[index])
+        return;
+    if (index >= 4096)  // not kept: each such call counts as new
+    {
+        ++m_lightGen;
+        return;
+    }
+    if (index >= m_lightSlotsSeen.size())
+        m_lightSlotsSeen.resize(index + 1, 0);
+    m_lightSlotsSeen[index] = 1;
+    ++m_lightGen;
 }
 
 HRESULT ProxyDevice::SetRenderState(D3DRENDERSTATETYPE State, DWORD Value)
@@ -1053,6 +1071,13 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
         ReplaySeaModels();  // last frame's sea resources, before the first water draw as ships are
     if (!m_deferred.empty() && m_frameWaterDraws > 0 && !(vs && vs->btsWater))
         ReplayDeferred();  // the water is done: the held-back selection decals go on top of it
+    // A fixed-function draw's vertex blending and FVF, read once: nothing below changes them before the game's draw.
+    DWORD ffBlend = D3DVBF_DISABLE, ffFvf = 0;
+    if (fixedFunction)
+    {
+        m_real->GetRenderState(D3DRS_VERTEXBLEND, &ffBlend);
+        m_real->GetFVF(&ffFvf);
+    }
     // Anisotropic filtering: the draw's linearly filtered textures (stages 0-7) for this draw and its redraws, back to
     // linear when Dispatch returns. Not for the interface's pre-transformed fixed-function draws (flat on the screen,
     // where it changes nothing).
@@ -1070,9 +1095,7 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
                 }
         }
     } filterScope{m_real};
-    DWORD drawFvf = 0;
-    if (m_aniso && (!fixedFunction || (SUCCEEDED(m_real->GetFVF(&drawFvf)) &&
-                                       (drawFvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW)))
+    if (m_aniso && (!fixedFunction || (ffFvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZRHW))
         for (DWORD s = 0; s < 8; ++s)
         {
             IDirect3DBaseTexture9* t = nullptr;
@@ -1102,15 +1125,12 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
     {
         // Ships' fixed-function parts are vertex-blended; units' rigid parts sit at their blob shadow, not under the
         // land's light; the rest of the lit fixed-function meshes are buildings and improvements.
-        DWORD blend = D3DVBF_DISABLE, fvf = 0;
-        m_real->GetRenderState(D3DRS_VERTEXBLEND, &blend);
-        m_real->GetFVF(&fvf);
         int group = kLightMech;
-        if (blend == D3DVBF_DISABLE)
+        if (ffBlend == D3DVBF_DISABLE)
         {
             float light[6];
             const bool lit = m_light.GameLight(light);
-            group = m_shadows.UnitPart(fvf, lit ? light : nullptr) ? kLightUnit : kLightBuilding;
+            group = m_shadows.UnitPart(ffFvf, lit ? light : nullptr) ? kLightUnit : kLightBuilding;
         }
         m_light.Apply(nullptr, nullptr, group);
     }
@@ -1134,8 +1154,8 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
     }
     if ((m_light.enabled || m_light.hidePaintedTreeShadows) && vs && mainView)
     {
-        const ShaderInfo* ps = CurrentPixelShader();
-        m_light.Apply(vs, ps, -1);
+        const ShaderInfo* gamePs = CurrentPixelShader();
+        m_light.Apply(vs, gamePs, -1);  // may put the trees' own shaders in
         if (vs->btsTerrain)
         {
             IDirect3DBaseTexture9* lightmap = nullptr;
@@ -1145,6 +1165,15 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
                 lightmap->Release();
         }
     }
+    // The pixel shader the draw goes out with, looked up once (after the light's, which may change it): nothing below
+    // changes it before the game's draw.
+    const ShaderInfo* drawPs = nullptr;
+    bool drawPsKnown = false;
+    auto pixelShader = [&] {
+        if (!drawPsKnown)
+            drawPs = CurrentPixelShader(), drawPsKnown = true;
+        return drawPs;
+    };
     const bool hills = m_shadows.enabled && g_config.hillShadows;
     if ((m_light.enabled || hills || m_water.enabled || m_areaBorders.enabled) && vs && vs->btsTerrain &&
         m_refl.TargetIsBackBuffer())
@@ -1220,7 +1249,7 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
     // takes in as it does the skinned ones. Only with water in view (last frame's), so that a frame without any
     // doesn't take every model near the water's height for a ship.
     const bool rigidShip = fixedFunction && m_waterLastFrame && m_frameWaterDraws == 0 &&
-                           (m_water.enabled || m_refl.enabled) && RigidShipPart();
+                           (m_water.enabled || m_refl.enabled) && RigidShipPart(ffBlend, ffFvf);
     if (m_water.enabled)
     {
         // Refraction: copy the screen at the first ship or water draw of the main scene, i.e. after the terrain (the
@@ -1231,14 +1260,12 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
             if (vs)
                 shipOrWater = vs->btsWater || (vs->viewProj >= 0 && vs->worldBones >= 0);
             else if (fixedFunction && !shipOrWater)
-            {
-                DWORD blend = D3DVBF_DISABLE, fvf = 0;
-                m_real->GetRenderState(D3DRS_VERTEXBLEND, &blend);
-                m_real->GetFVF(&fvf);
-                shipOrWater = blend != D3DVBF_DISABLE && SkinnedLitFvf(fvf);
-            }
+                shipOrWater = ffBlend != D3DVBF_DISABLE && SkinnedLitFvf(ffFvf);
             if (shipOrWater && m_refl.TargetIsBackBuffer())
+            {
+                Perf::PartScope part(m_perf, Perf::kPartRefraction);
                 m_water.SnapshotRefraction();
+            }
         }
         if (vs && vs->btsWater && m_refl.TargetIsBackBuffer() && m_water.Ready())
         {
@@ -1254,8 +1281,10 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
                 m_water.shoreGrid[0] = 1.0f / (m_terrain.Spacing() * m_terrain.Cells());
                 m_water.shoreGrid[1] = 0.5f / m_terrain.Cells();
             }
-            HRESULT hr = m_water.Draw(*vs, CurrentPixelShader(), m_refl.enabled ? m_refl.Texture() : nullptr,
-                                      m_refl.WaterHeight(), [&] { return draw(); });
+            const ShaderInfo* ps = pixelShader();
+            Perf::PartScope part(m_perf, Perf::kPartWater);
+            HRESULT hr = m_water.Draw(*vs, ps, m_refl.enabled ? m_refl.Texture() : nullptr, m_refl.WaterHeight(),
+                                      [&] { return draw(); });
             ++m_frameWaterDraws;
             if (m_trace.Active())
                 m_trace.Event("{\"ev\":\"water\"}");
@@ -1280,12 +1309,17 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
             return D3D_OK;
         }
         HRESULT hr = D3D_OK;
-        if (vs && Shadows::MaybeReceiver(*vs) &&
-            m_shadows.DrawReceiver(*vs, CurrentPixelShader(), [&] { return draw(); }, hr))
+        if (vs && Shadows::MaybeReceiver(*vs))
         {
-            if (m_trace.Active())
-                m_trace.Event("{\"ev\":\"shadowed_receiver\"}");
-            return hr;
+            const ShaderInfo* ps = pixelShader();
+            Perf::PartScope part(m_perf, Perf::kPartTerrain);
+            if (m_shadows.DrawReceiver(*vs, ps, [&] { return draw(); }, hr))
+            {
+                if (m_trace.Active())
+                    m_trace.Event("{\"ev\":\"shadowed_receiver\"}");
+                return hr;
+            }
+            part.Drop();
         }
         if (fixedFunction && m_shadows.DrawDecal([&] { return draw(); }, hr))
         {
@@ -1305,7 +1339,7 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
     // The coast waves (with the water on): our copy of their shader, for the opacity over time their models can carry,
     // draped over the terrain so the foam runs up the beach.
     HRESULT hr = D3D_OK;
-    const bool wave = m_water.enabled && vs && Waves::IsWave(*vs, CurrentPixelShader());
+    const bool wave = m_water.enabled && vs && Waves::IsWave(*vs, pixelShader());
     if (wave)
     {
         m_waves.heightTexture = m_terrain.HeightTexture();  // draped over the terrain's heights
@@ -1315,7 +1349,7 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
     }
     // The culture borders over terrain finer than BtS's own ([debug] TerrainVertsPerPlot): lifted onto it and moved
     // towards the camera, so its finer relief doesn't rise through them.
-    const bool anyBorder = !wave && (m_borders.enabled || m_haze.enabled) && vs && Borders::IsBorder(*vs, CurrentPixelShader());
+    const bool anyBorder = !wave && (m_borders.enabled || m_haze.enabled) && vs && Borders::IsBorder(*vs, pixelShader());
     const bool border = anyBorder && m_borders.enabled;
     if (border)
     {
@@ -1336,7 +1370,10 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
                                               m_indexed.numVertices, m_indexed.start, m_indexed.count, hr))
         areaDrawn = true;
     else if (!(wave && m_waves.Draw([&] { return draw(); }, hr)) && !(border && m_borders.Draw([&] { return draw(); }, hr)))
+    {
+        Perf::PartScope part(m_perf, Perf::kPartGame);
         hr = draw();
+    }
     if (areaBorder && m_trace.Active())
     {
         const Drape::Stats& st = m_areaBorders.LastStats();
@@ -1372,9 +1409,14 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
             m_trace.Event("{\"ev\":\"water_surface\"}");
     }
     Ghost(draw);
-    if (m_refl.enabled && (vs || fixedFunction) && m_refl.AfterDraw(vs, fixedFunction, [&] { draw(); }, 0, rigidShip) &&
-        m_trace.Active())
-        m_trace.Event(std::string("{\"ev\":\"reflect\",\"path\":\"") + (vs ? "vs" : "ff") + "\"}");
+    if (m_refl.enabled && (vs || fixedFunction))
+    {
+        Perf::PartScope part(m_perf, Perf::kPartReflection);
+        if (!m_refl.AfterDraw(vs, fixedFunction, [&] { draw(); }, 0, rigidShip))
+            part.Drop();
+        else if (m_trace.Active())
+            m_trace.Event(std::string("{\"ev\":\"reflect\",\"path\":\"") + (vs ? "vs" : "ff") + "\"}");
+    }
     // Below the surface: ships' and submarines' underwater parts into the refraction, before the water is drawn.
     if (m_water.enabled && m_frameWaterDraws == 0 && m_water.SnapshotTaken() && (vs || fixedFunction))
     {
@@ -1394,9 +1436,14 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
     }
     if (m_shadows.enabled && (vs || fixedFunction))
         m_shadows.unitGround = UnitGround(vs);
-    if (m_shadows.enabled && (vs || fixedFunction) && m_shadows.AfterDraw(vs, fixedFunction, [&] { draw(); }) &&
-        m_trace.Active())
-        m_trace.Event(std::string("{\"ev\":\"shadow_caster\",\"path\":\"") + (vs ? "vs" : "ff") + "\"}");
+    if (m_shadows.enabled && (vs || fixedFunction))
+    {
+        Perf::PartScope part(m_perf, Perf::kPartCasters);
+        if (!m_shadows.AfterDraw(vs, fixedFunction, [&] { draw(); }))
+            part.Drop();
+        else if (m_trace.Active())
+            m_trace.Event(std::string("{\"ev\":\"shadow_caster\",\"path\":\"") + (vs ? "vs" : "ff") + "\"}");
+    }
     return hr;
 }
 
@@ -1427,10 +1474,9 @@ bool ProxyDevice::DeferUntilAfterWater(bool indexed, D3DPRIMITIVETYPE type, INT 
         !m_refl.TargetIsBackBuffer())
         return false;
     DeferredDraw d = {};
-    ULONG before = DeviceRefs(m_real);
-    if (FAILED(m_real->CreateStateBlock(D3DSBT_ALL, &d.state)))
+    d.state = TakeStateBlock(d.lightGen);
+    if (!d.state)
         return false;
-    m_deferRefs += DeviceRefs(m_real) - before;
     for (int i = 0; i < 4; ++i)
         m_real->GetTransform(D3DTS_WORLDMATRIX(i), &d.worlds[i]);
     d.indexed = indexed;
@@ -1493,12 +1539,9 @@ void ProxyDevice::ReleaseDeferredBlocks()
 {
     if (m_deferred.empty())
         return;
-    ULONG before = DeviceRefs(m_real);
     for (DeferredDraw& d : m_deferred)
-        d.state->Release();
+        ReturnStateBlock(d.state, d.lightGen);
     m_deferred.clear();
-    ULONG after = DeviceRefs(m_real);
-    m_deferRefs -= (std::min)(m_deferRefs, before - after);
 }
 
 void ProxyDevice::DropDeferred()
@@ -1506,6 +1549,7 @@ void ProxyDevice::DropDeferred()
     ReleaseDeferredBlocks();
     ReleaseSeaDraws(m_seaHeld);
     ReleaseSeaDraws(m_seaReplay);
+    TrimStateBlocks(true);
     if (m_replayState)
     {
         ULONG before = DeviceRefs(m_real);
@@ -1514,6 +1558,58 @@ void ProxyDevice::DropDeferred()
         ULONG after = DeviceRefs(m_real);
         m_deferRefs -= (std::min)(m_deferRefs, before - after);
     }
+}
+
+IDirect3DStateBlock9* ProxyDevice::TakeStateBlock(uint32_t& lightGen)
+{
+    while (!m_blockPool.empty())
+    {
+        const PooledBlock p = m_blockPool.back();
+        m_blockPool.pop_back();
+        if (p.lightGen == m_lightGen && SUCCEEDED(p.block->Capture()))
+        {
+            lightGen = p.lightGen;
+            return p.block;
+        }
+        ReleaseStateBlock(p.block);  // made before a light slot the game has used since
+    }
+    IDirect3DStateBlock9* block = nullptr;
+    const ULONG before = DeviceRefs(m_real);
+    if (FAILED(m_real->CreateStateBlock(D3DSBT_ALL, &block)) || !block)
+        return nullptr;
+    m_deferRefs += DeviceRefs(m_real) - before;
+    lightGen = m_lightGen;
+    return block;
+}
+
+void ProxyDevice::ReturnStateBlock(IDirect3DStateBlock9* block, uint32_t lightGen)
+{
+    if (block)
+        m_blockPool.push_back({block, lightGen, true});
+}
+
+void ProxyDevice::ReleaseStateBlock(IDirect3DStateBlock9* block)
+{
+    const ULONG before = DeviceRefs(m_real);
+    block->Release();
+    const ULONG after = DeviceRefs(m_real);
+    m_deferRefs -= (std::min)(m_deferRefs, before - after);
+}
+
+void ProxyDevice::TrimStateBlocks(bool all)
+{
+    // A pooled block still holds what it last captured (the game's textures and buffers): not kept past a frame that
+    // didn't use it, so it keeps nothing alive for longer than the held draws themselves did.
+    size_t kept = 0;
+    for (PooledBlock& p : m_blockPool)
+        if (!all && p.used)
+        {
+            p.used = false;
+            m_blockPool[kept++] = p;
+        }
+        else
+            ReleaseStateBlock(p.block);
+    m_blockPool.resize(kept);
 }
 
 // Where a skinned model stands: its first bone's origin. Steam's BtS shaders take world-space bones; older builds take
@@ -1560,12 +1656,10 @@ static bool ModelOrigin(IDirect3DDevice9* dev, const ShaderInfo& vs, float* out)
 // before the water): not vertex-blended, lit (normals), writing depth, into the map, and placed where a ship is, its
 // origin from a little below the water's height to well above it (masts). Unit models without a unit shader or bones
 // are drawn this way, as are skinned ones the game skins itself.
-bool ProxyDevice::RigidShipPart()
+bool ProxyDevice::RigidShipPart(DWORD blend, DWORD fvf)
 {
-    DWORD blend = D3DVBF_DISABLE, fvf = 0, zwrite = FALSE;
+    DWORD zwrite = FALSE;
     D3DMATRIX world;
-    m_real->GetRenderState(D3DRS_VERTEXBLEND, &blend);
-    m_real->GetFVF(&fvf);
     m_real->GetRenderState(D3DRS_ZWRITEENABLE, &zwrite);
     if (blend != D3DVBF_DISABLE || (fvf & D3DFVF_POSITION_MASK) != D3DFVF_XYZ || !(fvf & D3DFVF_NORMAL) || !zwrite ||
         !m_refl.TargetIsBackBuffer() || FAILED(m_real->GetTransform(D3DTS_WORLD, &world)))
@@ -1664,10 +1758,9 @@ void ProxyDevice::KeepSeaModel(bool indexed, D3DPRIMITIVETYPE type, INT base, UI
             return;
     }
     SeaDraw s = {};
-    ULONG before = DeviceRefs(m_real);
-    if (FAILED(m_real->CreateStateBlock(D3DSBT_ALL, &s.draw.state)))
+    s.draw.state = TakeStateBlock(s.draw.lightGen);
+    if (!s.draw.state)
         return;
-    m_deferRefs += DeviceRefs(m_real) - before;
     for (int i = 0; i < 4; ++i)
         m_real->GetTransform(D3DTS_WORLDMATRIX(i), &s.draw.worlds[i]);
     m_real->GetTransform(D3DTS_VIEW, &s.view);
@@ -1709,7 +1802,10 @@ void ProxyDevice::ReplaySeaModels()
     const float* now = Camera::Get();
     // The refraction's copy of the sea floor first, as at a ship (Dispatch).
     if (m_water.enabled && !m_water.SnapshotTaken())
+    {
+        Perf::PartScope part(m_perf, Perf::kPartRefraction);
         m_water.SnapshotRefraction();
+    }
     // A unit away from the surface: a model lying on the water (clams) mustn't flicker in and out of either at it.
     const float margin = 1.0f, h = m_refl.WaterHeight();
     for (SeaDraw& s : draws)
@@ -1784,12 +1880,9 @@ void ProxyDevice::ReleaseSeaDraws(std::vector<SeaDraw>& draws)
 {
     if (draws.empty())
         return;
-    ULONG before = DeviceRefs(m_real);
     for (SeaDraw& s : draws)
-        s.draw.state->Release();
+        ReturnStateBlock(s.draw.state, s.draw.lightGen);
     draws.clear();
-    ULONG after = DeviceRefs(m_real);
-    m_deferRefs -= (std::min)(m_deferRefs, before - after);
 }
 
 const ShaderInfo* ProxyDevice::CurrentPixelShader()
