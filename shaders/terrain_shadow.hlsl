@@ -326,9 +326,24 @@ float4 PSMain(float2 base : TEXCOORD0, float2 fow : TEXCOORD1, float2 lightmap :
     float3 d = tex2D(TerrainDetail, detail).rgb;
     const float3 kLuma = float3(0.299, 0.587, 0.114);
     float h = dot(d, kLuma);
+#ifdef SM3
+    // Only what's in use is read: a detail texture's bumps come from its normal map or from its brightness, never both,
+    // and neither with DetailNormals off. Gradients taken outside the branches, so the reads filter as tex2D's would.
+    const float2 detailDx = ddx(detail), detailDy = ddy(detail);
+    float2 slope = 0;
+    [branch] if (f4DetailNormal.y != 0)
+    {
+        float2 made = float2(h - dot(tex2Dgrad(TerrainDetail, detail + float2(f4DetailNormal.z, 0), detailDx, detailDy).rgb, kLuma),
+                             dot(tex2Dgrad(TerrainDetail, detail + float2(0, f4DetailNormal.w), detailDx, detailDy).rgb, kLuma) - h);
+        slope = f4DetailNormal.y * made;
+    }
+    [branch] if (f4DetailNormal.x != 0)
+        slope += f4DetailNormal.x * (tex2Dgrad(DetailNormals, detail, detailDx, detailDy).rg * 2 - 1);
+#else
     float2 made = float2(h - dot(tex2D(TerrainDetail, detail + float2(f4DetailNormal.z, 0)).rgb, kLuma),
                          dot(tex2D(TerrainDetail, detail + float2(0, f4DetailNormal.w)).rgb, kLuma) - h);
     float2 slope = f4DetailNormal.x * (tex2D(DetailNormals, detail).rg * 2 - 1) + f4DetailNormal.y * made;
+#endif
 #ifdef SM3
     float detailShown = 1 - painted * (1 - f4StampToPlot.w);
     d = lerp(0.5, d, detailShown);
@@ -347,8 +362,23 @@ float4 PSMain(float2 base : TEXCOORD0, float2 fow : TEXCOORD1, float2 lightmap :
     // BtS's output is clamped to 1 before blending; clamp first so bright ground darkens by the same fraction.
     float3 lit = saturate(tex2D(TerrainFOWar, fow).rgb * colour);
     // Objects' shadows and hills' shadows: the darker of the two (no double darkening where they overlap).
+#ifdef SM3
+    // Each shadow read only while it can darken anything (objects' shadows on; hill shadows on and darkening).
+    float objects = 1;
+    const float2 shadowUV = shadow.xy / shadow.w;
+    const float2 shadowDx = ddx(shadowUV), shadowDy = ddy(shadowUV);
+    [branch] if (f4Shadow.z != 0)
+        objects = lerp(1, tex2Dgrad(ShadowMap, shadowUV, shadowDx, shadowDy).r, f4Shadow.z);
+    float hills = 1;
+    const float hillDarkness = f4Shadow.x * f4NormalMap.w;
+    const float2 hillUV = worldXY * f4HillGrid.x + f4HillGrid.yz;
+    const float2 hillDx = ddx(hillUV), hillDy = ddy(hillUV);
+    [branch] if (hillDarkness != 0)
+        hills = 1 - hillDarkness * tex2Dgrad(HillShadows, hillUV, hillDx, hillDy).a;
+#else
     float objects = lerp(1, tex2Dproj(ShadowMap, shadow).r, f4Shadow.z);
     float hills = 1 - f4Shadow.x * f4NormalMap.w * tex2D(HillShadows, worldXY * f4HillGrid.x + f4HillGrid.yz).a;
+#endif
 #ifdef SM3
     if (f4Debug.w > 0)
         return float4(f4Debug.rgb, b.a);
