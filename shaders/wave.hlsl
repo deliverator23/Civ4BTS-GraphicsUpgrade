@@ -10,6 +10,12 @@
 // repeats samples the same) multiplies the foam's opacity, so the wave can fade in and out over its cycle, whatever
 // part of the strip the crest is on. Any other offset (BtS's own waves) leaves it as the game draws it.
 //
+// An offset of 20 + opacity does the same, and also shows the crest's first repeat across the strip only (its texture
+// coordinate across, before the sampler wraps it, from 0 to 1). The crest texture repeats every 1 across, a little
+// less than the width of a strip with the tail of the crest added, so as each wave comes in at the sea edge the one
+// before it is still on the shore edge. BtS's models hide it with no opacity at the shore edge; GraphicsUpgrade's run
+// the foam up the beach, and it showed as a flash of white on the shore as each wave's opacity came back.
+//
 // Built a second time with DRAPE defined (Shader Model 3, a vertex texture): the waves draped over the terrain, so
 // the foam runs up the beach instead of vanishing under it. Each vertex reads the terrain's height where it is (the
 // height grid, bilinear between its four nearest points) and, where the ground is above the wave, is lifted onto it
@@ -46,7 +52,7 @@ struct VSOut
     float2 base : TEXCOORD0;
     float2 crest : TEXCOORD1;
     float2 fog : TEXCOORD2;
-    float opacity : TEXCOORD3;  // the base layer's offset: 10 + opacity, or anything else for none
+    float opacity : TEXCOORD3;  // the base layer's offset: 10 or 20 + opacity, or anything else for none
 };
 
 VSOut VSMain(VSIn i)
@@ -93,7 +99,13 @@ float4 PSMain(VSOut i) : COLOR
     c.a *= i.colour.a;
     c.rgb *= fog.rgb * f4Light.rgb;
     float marker = abs(i.opacity);
-    if (marker > 9.5)
+    if (marker > 19.5)
+    {
+        // The first repeat only, eased over its outermost texels (the crest's edge rows are all but transparent).
+        float across = i.crest.y;
+        c.a *= saturate(marker - 20) * saturate(across * 64) * saturate((1 - across) * 64);
+    }
+    else if (marker > 9.5)
         c.a *= saturate(marker - 10);
     return c;
 }

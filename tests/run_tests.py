@@ -912,7 +912,7 @@ def main():
 
     print('waves:')
     # Our copy of BtS's wave shader (Civ4Wave.fx) against the game's own, and the opacity a wave model can carry in
-    # its base layer's offset (10 + opacity).
+    # its base layer's offset (10 + opacity, or 20 + opacity for the crest's first repeat across only).
     if not os.path.exists(os.path.join(GAME_SHADERS, 'wave_ps.bin')):
         print(f'  skip  wave shader comparison: BtS\'s Civ4Wave.fx not found under {BTS}')
     else:
@@ -934,6 +934,12 @@ def main():
         check(mw and int(mw.group(2)) <= 3 and int(mw.group(3)) == 0,
               f"a wave model's opacity: base offset 10.5 draws the foam at half opacity (worst {mw.group(2) if mw else '?'}"
               f" off), 10 not at all (brightest {mw.group(3) if mw else '?'})")
+        mf = re.search(r'WAVEFIRST inside=(\d+) outside=(\d+) counted=(\d+),(\d+)', wout2)
+        check(mf and int(mf.group(1)) <= 1 and int(mf.group(2)) == 0 and int(mf.group(3)) > 1000
+              and int(mf.group(4)) > 1000,
+              f"base offset 20.5: half opacity and the crest's first repeat across only, so the wave before isn't left "
+              f"on the shore (inside it worst {mf.group(1) if mf else '?'} off 10.5, past it brightest "
+              f"{mf.group(2) if mf else '?'})")
         md = re.search(r'WAVEDRAPE flat=(\d+) moved=(\d+)', wout2)
         if 'WAVEDRAPE skipped' in wout2:
             print('  skip  draped waves: no vertex textures here')

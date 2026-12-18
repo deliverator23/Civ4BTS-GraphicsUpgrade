@@ -2245,8 +2245,10 @@ static int SurfaceScene(IDirect3DDevice9* dev, const wchar_t* surfacePath)
 //   0 BtS's, the base layer offset 0.5        1 ours, the same                   = 0
 //   2 ours, the base offset 10.5 (a model's opacity 0.5)                        = 0 with the opacity halved
 //   3 ours, the base offset 10 (opacity 0)                                      = black
+//   5 ours, the base offset 20.5 (opacity 0.5, the crest's first repeat across only) = 2 where the crest's coordinate
+//     across is inside 0..1 (away from the eased ends), black past 1 (the decal matrix's second row takes it 0.1..1.7)
 // Prints "WAVECMP same=<worst difference 1 vs 0> half=<worst 2 vs 0 x 0.5> zero=<brightest of 3> lit=<channels of 0
-// above 8>".
+// above 8>", then "WAVEFIRST inside=<worst 5 vs 2 inside> outside=<brightest of 5 past 1> counted=<pixels>,<pixels>".
 static int WaveCompareScene(IDirect3DDevice9* dev, const std::wstring& gameDir)
 {
     std::vector<DWORD> vsGame, psGame;
@@ -2308,11 +2310,11 @@ static int WaveCompareScene(IDirect3DDevice9* dev, const std::wstring& gameDir)
     D3DSURFACE_DESC bd;
     bb->GetDesc(&bd);
     CHECK(dev->CreateOffscreenPlainSurface(bd.Width, bd.Height, bd.Format, D3DPOOL_SYSTEMMEM, &sys, nullptr));
-    std::vector<DWORD> image[5];
-    for (int which = 0; which < 5; ++which)
+    std::vector<DWORD> image[6];
+    for (int which = 0; which < 6; ++which)
     {
-        // The base row's constant part: 0.5 split between z and w (any split adds up the same), or 10.5 or 10.
-        const float offset = which == 2 ? 10.5f : which == 3 ? 10.0f : 0.5f;
+        // The base row's constant part: 0.5 split between z and w (any split adds up the same), or 10.5, 10 or 20.5.
+        const float offset = which == 2 ? 10.5f : which == 3 ? 10.0f : which == 5 ? 20.5f : 0.5f;
         // Ours: the light (PS c0) unchanged, or (which 4) red 1, green 0.5, blue 0.25.
         const float light[4] = {1, which == 4 ? 0.5f : 1.0f, which == 4 ? 0.25f : 1.0f, 1};
         const float base[8] = {1, 0, offset * 0.25f, offset * 0.75f, 0, 3, -1, 0};
@@ -2370,6 +2372,28 @@ static int WaveCompareScene(IDirect3DDevice9* dev, const std::wstring& gameDir)
             lit += c0 > 8;
         }
     printf("WAVECMP same=%d half=%d zero=%d lit=%zu tinted=%d\n", same, half, zero, lit, tinted);
+    // The first repeat: each pixel's crest coordinate across from its place on the grid (u across the screen, v up it).
+    int inside = 0, outside = 0;
+    size_t nInside = 0, nOutside = 0;
+    for (UINT y = 0; y < bd.Height; ++y)
+        for (UINT x = 0; x < bd.Width; ++x)
+        {
+            const float u = (x + 0.5f) / bd.Width, v = 1 - (y + 0.5f) / bd.Height;
+            const float across = decal[4] * u + decal[5] * v + decal[6] + decal[7];
+            const size_t i = static_cast<size_t>(y) * bd.Width + x;
+            const bool in = across > 0.05f && across < 0.95f, past = across > 1.01f;
+            nInside += in;
+            nOutside += past;
+            for (int k = 0; k < 3; ++k)
+            {
+                const int c2 = (image[2][i] >> (8 * k)) & 0xFF, c5 = (image[5][i] >> (8 * k)) & 0xFF;
+                if (in)
+                    inside = (std::max)(inside, abs(c5 - c2));
+                if (past)
+                    outside = (std::max)(outside, c5);
+            }
+        }
+    printf("WAVEFIRST inside=%d outside=%d counted=%zu,%zu\n", inside, outside, nInside, nOutside);
 
     // Draped (Shader Model 3, vertex textures), seen by a camera tilted so height shows (clip y takes 0.002 z):
     //   4 ours flat                              5 draped, the ground unknown (-10000) = 4
