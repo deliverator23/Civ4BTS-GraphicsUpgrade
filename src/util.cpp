@@ -611,6 +611,7 @@ void LoadConfig()
     g_config.waveShading = (std::max)(0, (std::min)(255, IniInt(ini, L"water", L"WaveShading", 64)));
     g_config.foamLight = (std::max)(0.0f, (std::min)(1.0f, static_cast<float>(_wtof(
                                                            IniString(ini, L"water", L"FoamLight", L"0.4").c_str()))));
+    g_config.coastWaves = IniInt(ini, L"water", L"CoastWaves", 1) != 0;
     g_config.riverGlint = (std::max)(0, (std::min)(255, IniInt(ini, L"water", L"RiverGlint", 128)));
     g_config.riverShimmer = (std::max)(0.0f, (std::min)(3.0f, static_cast<float>(_wtof(
                                                               IniString(ini, L"water", L"RiverShimmer", L"3").c_str()))));
@@ -637,6 +638,7 @@ void LoadConfig()
     g_config.shadowSize = static_cast<UINT>(IniInt(ini, L"shadows", L"Size", 2048));
     g_config.shadowMaxRadius = static_cast<float>(_wtof(IniString(ini, L"shadows", L"MaxRadius", L"2000").c_str()));
     g_config.shadowSoftness = static_cast<float>(_wtof(IniString(ini, L"shadows", L"Softness", L"0.5").c_str()));
+    g_config.shadowAntialias = static_cast<UINT>((std::max)(0, (std::min)(16, IniInt(ini, L"shadows", L"Antialias", 4))));
     g_config.shadowDarkness = static_cast<float>(_wtof(IniString(ini, L"shadows", L"Darkness", L"0.45").c_str()));
     g_config.hideBlobShadows = IniInt(ini, L"shadows", L"HideBlobShadows", 1) != 0;
     g_config.blobShadowTexture =

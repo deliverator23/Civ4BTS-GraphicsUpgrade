@@ -121,6 +121,7 @@ The ones you're most likely to want:
 |---|---|
 | `[shadows] Darkness` | How dark shadows are (0 to 1) |
 | `[shadows] Softness` | How soft shadow edges are (0 = hard) |
+| `[shadows] Antialias` | Samples per shadow texel (0, 2, 4 or 8): smooth shadow edges while the day–night cycle moves the sun (more costs more graphics memory) |
 | `[shadows] BuildingShadows` | Real building shadows on (1) or off (0) |
 | `[shadows] SunDirection` | Which way the sunlight travels when `[lighting] SunMiddayFrom` is empty. With `SunMiddayFrom` set, the sun follows it and the height settings; with the day–night cycle off, it stays where it is at `LightCycleStartStep` |
 | `[shadows] HillShadowLength` | How long hill and mountain shadows are (1 = true to the terrain's heights) |
@@ -129,6 +130,7 @@ The ones you're most likely to want:
 | `[water] Caustics` | How strong the shimmer on the shallow sea floor is (0 = off) |
 | `[water] WaveShading` | How strongly the sun or moon lights the waves, and the sparkle around the glint (0 = off, up to 255) |
 | `[water] FoamLight` | How much of the light's colour and brightness the coast waves' foam takes (0 = always white, 1 = like the ground) |
+| `[water] CoastWaves` | 0 = no coast waves at all, with the water on or off |
 | `[water] RiverGlint` | How bright the glint off the rivers is (0 = off, 128 = as bright as the sea's, up to 255) |
 | `[water] RiverShimmer` | How far the rivers' ripples sway back and forth along the channel (0 = still, up to 3) |
 | `[reflection] Size` | Reflection sharpness: 1024, or 512 to save a little speed |

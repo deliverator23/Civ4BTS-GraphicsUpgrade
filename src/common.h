@@ -176,6 +176,7 @@ struct Config
     float caustics = 1.0f;
     int waveShading = 64;  // the waves' faces lit by the glint's light, and sparkle around it: 0 (off) to 255
     float foamLight = 0.4f;  // how much of the change of light the coast waves' foam takes: 0 = white, as BtS, to 1
+    bool coastWaves = true;  // false: the coast waves aren't drawn at all (a mod with no sea)
     int riverGlint = 128;  // the sea's glint off the rivers: 0 (off), 128 (as bright as the sea's) to 255
     float riverShimmer = 3;  // how far the rivers' ripples sway along the channel, texels of their normal map (0 = still)
     UINT underwaterBands = 8;
@@ -186,6 +187,7 @@ struct Config
     UINT shadowSize = 2048;           // shadow texture size in pixels
     float shadowMaxRadius = 2000.0f;  // the shadowed area fits the ground in view, up to this half-width (plot = 180)
     float shadowSoftness = 0.5f;      // blur tap offset in shadow texels (0 = hard edges)
+    UINT shadowAntialias = 4;         // samples per coverage texel (0 = none; 2, 4, 8): smooth edges as the sun moves
     float sunDirection[3] = {-0.567005f, 0.433955f, -0.700134f};  // the way the sunlight travels
     float shadowDarkness = 0.45f;     // fraction of light removed in full shadow
     bool hideBlobShadows = true;      // drop BtS's round blob shadows under units

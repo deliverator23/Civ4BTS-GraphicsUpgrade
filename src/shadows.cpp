@@ -31,6 +31,11 @@ const float kDepthRange = 4000.0f;  // sun camera depth half-range, world units
 // How far behind the terrain's surface (along the sun) a caster's part may be and still cast: trunks and feet standing
 // on it, on slopes too. Anything further behind (a forest beyond a peak) is hidden from the sun by the terrain.
 const float kSunDepthBias = 8.0f;
+// Buildings, improvements and features (BuildingPart) get only this much: BtS sets many of them well into the ground
+// (a sunken ice sheet, a rock arch, a building's foundations on a slope), and their buried parts would otherwise cast
+// a band on the ground's sunward side, just in front of them. Units and trees are pulled the difference towards the
+// sun on their redraws (D3DRS_DEPTHBIAS), so for them it comes to kSunDepthBias as before.
+const float kStaticSunDepthBias = 0.5f;
 // BtS's River.fx River_Shader passes (floodplain P0, river P1), by shader hash: our copies assume their exact code,
 // including a light-vector register that isn't in their constant tables (see river_shadow.hlsl).
 // (Instruction-only fingerprints, ShaderInfo::codeHash: the same in Steam's and older builds of BtS.)
@@ -76,7 +81,8 @@ const D3DRENDERSTATETYPE kCasterStates[] = {
     D3DRS_ZENABLE,         D3DRS_ZWRITEENABLE,    D3DRS_ZFUNC,            D3DRS_CULLMODE,         D3DRS_ALPHABLENDENABLE,
     D3DRS_SRCBLEND,        D3DRS_DESTBLEND,       D3DRS_BLENDOP,          D3DRS_COLORWRITEENABLE,
     D3DRS_FOGENABLE,       D3DRS_CLIPPLANEENABLE, D3DRS_SRGBWRITEENABLE,  D3DRS_SEPARATEALPHABLENDENABLE,
-    D3DRS_STENCILENABLE,   D3DRS_SCISSORTESTENABLE};
+    D3DRS_STENCILENABLE,   D3DRS_SCISSORTESTENABLE, D3DRS_MULTISAMPLEANTIALIAS, D3DRS_MULTISAMPLEMASK,
+    D3DRS_DEPTHBIAS,       D3DRS_SLOPESCALEDEPTHBIAS};
 }
 
 Shadows::Shadows(IDirect3DDevice9* device) : m_dev(device)
@@ -134,6 +140,28 @@ bool Shadows::EnsureResources()
         enabled = false;
         return false;
     }
+    // [shadows] Antialias: the coverage drawn multisampled (with a depth buffer to match), else straight into m_cast.
+    m_samples = PickSamples(D3DFMT_D24X8);
+    if (m_samples != D3DMULTISAMPLE_NONE)
+    {
+        before = DeviceRefs(m_dev);
+        if (FAILED(m_dev->CreateRenderTarget(size, size, D3DFMT_A8R8G8B8, m_samples, 0, FALSE, &m_castMs, nullptr)))
+        {
+            m_castMs = nullptr;
+            m_samples = D3DMULTISAMPLE_NONE;
+        }
+        m_internalRefs += DeviceRefs(m_dev) - before;
+    }
+    if (!m_loggedSamples)
+    {
+        m_loggedSamples = true;
+        if (g_config.shadowAntialias >= 2 && m_samples != D3DMULTISAMPLE_NONE)
+            Log::Write("shadows: [shadows] Antialias=%u: the coverage drawn with %d samples a texel",
+                       g_config.shadowAntialias, static_cast<int>(m_samples));
+        else if (g_config.shadowAntialias >= 2)
+            Log::Write("shadows: [shadows] Antialias=%u: no multisampling on this card (or out of memory); shadow edges "
+                       "move a texel at a time", g_config.shadowAntialias);
+    }
     // The terrain's depth from the sun (DrawSunDepth). Without it the shadows still work, as before: casters hidden
     // from the sun by the terrain cast too.
     if (!m_sunDepthTried)
@@ -141,8 +169,9 @@ bool Shadows::EnsureResources()
         m_sunDepthTried = true;
         before = DeviceRefs(m_dev);
         bool depthOk = false;
+        // Multisampled as the coverage is (the formats tried in PickSamples' order); none: the coverage without depth.
         for (D3DFORMAT fmt : {D3DFMT_D24X8, D3DFMT_D24S8, D3DFMT_D16})
-            if (SUCCEEDED(m_dev->CreateDepthStencilSurface(size, size, fmt, D3DMULTISAMPLE_NONE, 0, TRUE, &m_sunDepth,
+            if (SUCCEEDED(m_dev->CreateDepthStencilSurface(size, size, fmt, m_samples, 0, TRUE, &m_sunDepth,
                                                            nullptr)))
             {
                 depthOk = true;
@@ -171,19 +200,58 @@ bool Shadows::EnsureResources()
     return true;
 }
 
+D3DMULTISAMPLE_TYPE Shadows::PickSamples(D3DFORMAT depth)
+{
+    if (g_config.shadowAntialias < 2)
+        return D3DMULTISAMPLE_NONE;
+    IDirect3D9* d3d = nullptr;
+    D3DDEVICE_CREATION_PARAMETERS cp = {};
+    if (FAILED(m_dev->GetDirect3D(&d3d)) || !d3d)
+        return D3DMULTISAMPLE_NONE;
+    D3DMULTISAMPLE_TYPE found = D3DMULTISAMPLE_NONE;
+    if (SUCCEEDED(m_dev->GetCreationParameters(&cp)))
+    {
+        const BOOL windowed = TRUE;  // the answer is the same either way for render targets on current cards
+        for (UINT n = (std::min)(g_config.shadowAntialias, 16u); n >= 2 && found == D3DMULTISAMPLE_NONE; --n)
+        {
+            const D3DMULTISAMPLE_TYPE t = static_cast<D3DMULTISAMPLE_TYPE>(n);
+            if (FAILED(d3d->CheckDeviceMultiSampleType(cp.AdapterOrdinal, cp.DeviceType, D3DFMT_A8R8G8B8, windowed, t,
+                                                       nullptr)))
+                continue;
+            for (D3DFORMAT fmt : {depth, D3DFMT_D24S8, D3DFMT_D16})
+                if (SUCCEEDED(d3d->CheckDeviceMultiSampleType(cp.AdapterOrdinal, cp.DeviceType, fmt, windowed, t,
+                                                              nullptr)))
+                {
+                    found = t;
+                    break;
+                }
+        }
+    }
+    d3d->Release();
+    return found;
+}
+
+void Shadows::Resolve()
+{
+    if (m_castMs && m_castSurf)
+        m_dev->StretchRect(m_castMs, nullptr, m_castSurf, nullptr, D3DTEXF_NONE);
+}
+
 void Shadows::ReleaseDefault()
 {
     m_frameSetup = false;
     m_havePrev = false;
     m_sunDepthTried = false;
     m_sunDepthDrawn = false;
-    if (!m_cast && !m_castSurf && !m_lit && !m_litSurf && !m_blurState && !m_overlayState && !m_sunDepth)
+    if (!m_cast && !m_castSurf && !m_castMs && !m_lit && !m_litSurf && !m_blurState && !m_overlayState && !m_sunDepth)
         return;  // nothing held (also runs from the destructor after the device is gone)
     ULONG before = DeviceRefs(m_dev);
-    IUnknown* objects[] = {m_castSurf, m_cast, m_litSurf, m_lit, m_blurState, m_overlayState, m_sunDepth};
+    IUnknown* objects[] = {m_castSurf, m_cast, m_castMs, m_litSurf, m_lit, m_blurState, m_overlayState, m_sunDepth};
     for (IUnknown* o : objects)
         if (o)
             o->Release();
+    m_castMs = nullptr;
+    m_samples = D3DMULTISAMPLE_NONE;
     m_sunDepth = nullptr;
     m_castSurf = nullptr;
     m_cast = nullptr;
@@ -681,7 +749,7 @@ void Shadows::SetupFrame(const float* vp)
 
     SavedTarget saved;
     saved.Save(m_dev);
-    m_dev->SetRenderTarget(0, m_castSurf);
+    m_dev->SetRenderTarget(0, CastTarget());
     m_dev->SetDepthStencilSurface(m_sunDepth);
     m_dev->Clear(0, nullptr, m_sunDepth ? D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER : D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);
     saved.Restore(m_dev);
@@ -1081,6 +1149,21 @@ bool Shadows::DrawReceiver(const ShaderInfo& vs, const ShaderInfo* ps, const std
     return true;
 }
 
+bool Shadows::CasterDepthBias()
+{
+    if (m_casterBiasCaps < 0)
+    {
+        D3DCAPS9 caps = {};
+        m_casterBiasCaps = SUCCEEDED(m_dev->GetDeviceCaps(&caps)) && (caps.RasterCaps & D3DPRASTERCAPS_DEPTHBIAS) ? 1 : 0;
+        Log::Write(m_casterBiasCaps ? "shadows: buildings and features: only what is above the ground casts (units and "
+                                      "trees keep their feet and trunks)"
+                                    : "shadows: no depth bias on this card: buildings' and features' parts up to %.0f "
+                                      "below the ground still cast",
+                   kSunDepthBias);
+    }
+    return m_casterBiasCaps == 1;
+}
+
 void Shadows::DrawSunDepth(const std::function<HRESULT()>& draw)
 {
     if (!m_sunDepth || !m_sunDepthVs || !m_sunDepthPs)
@@ -1089,7 +1172,8 @@ void Shadows::DrawSunDepth(const std::function<HRESULT()>& draw)
                                          D3DRS_CULLMODE,         D3DRS_ALPHABLENDENABLE, D3DRS_ALPHATESTENABLE,
                                          D3DRS_COLORWRITEENABLE, D3DRS_FOGENABLE,        D3DRS_CLIPPLANEENABLE,
                                          D3DRS_STENCILENABLE,    D3DRS_SCISSORTESTENABLE, D3DRS_DEPTHBIAS,
-                                         D3DRS_SLOPESCALEDEPTHBIAS};
+                                         D3DRS_SLOPESCALEDEPTHBIAS, D3DRS_MULTISAMPLEANTIALIAS,
+                                         D3DRS_MULTISAMPLEMASK};
     DWORD old[sizeof(states) / sizeof(states[0])];
     for (size_t k = 0; k < sizeof(states) / sizeof(states[0]); ++k)
         m_dev->GetRenderState(states[k], &old[k]);
@@ -1102,14 +1186,17 @@ void Shadows::DrawSunDepth(const std::function<HRESULT()>& draw)
     m_dev->GetVertexShaderConstantF(4, rows, 3);  // BtS's mtxWorld
     WorldFromRows(rows, world);
     mat::Mul(m_lightVP, world, wvp);
-    wvp[16] = kSunDepthBias / (2.0f * kDepthRange);  // c4.x, in the sun camera's depth units
+    // c4.x, in the sun camera's depth units
+    wvp[16] = (CasterDepthBias() ? kStaticSunDepthBias : kSunDepthBias) / (2.0f * kDepthRange);
     wvp[17] = wvp[18] = wvp[19] = 0;
 
     SavedTarget saved;
     saved.Save(m_dev);
-    m_dev->SetRenderTarget(0, m_castSurf);
+    m_dev->SetRenderTarget(0, CastTarget());
     m_dev->SetDepthStencilSurface(m_sunDepth);
     m_dev->SetVertexShader(m_sunDepthVs);
+    m_dev->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, TRUE);
+    m_dev->SetRenderState(D3DRS_MULTISAMPLEMASK, 0xFFFFFFFF);
     m_dev->SetPixelShader(m_sunDepthPs);
     m_dev->SetVertexShaderConstantF(0, wvp, 5);
     m_dev->SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
@@ -1949,7 +2036,10 @@ bool Shadows::AfterDraw(const ShaderInfo* vs, bool fixedFunction, const std::fun
     for (size_t k = 0; k < sizeof(kCasterStates) / sizeof(kCasterStates[0]); ++k)
         m_dev->GetRenderState(kCasterStates[k], &oldStates[k]);
 
-    m_dev->SetRenderTarget(0, m_castSurf);
+    m_dev->SetRenderTarget(0, CastTarget());
+    // Each sample of a multisampled coverage on its own ([shadows] Antialias): edges come out partly covered.
+    m_dev->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, TRUE);
+    m_dev->SetRenderState(D3DRS_MULTISAMPLEMASK, 0xFFFFFFFF);
     // Tested against the terrain's depth from the sun (DrawSunDepth) when this frame's terrain is in it: what the
     // terrain hides from the sun (a forest beyond a peak) casts nothing. The coverage has no depth of its own, so it
     // would otherwise land on the sunlit slope in front.
@@ -1958,6 +2048,18 @@ bool Shadows::AfterDraw(const ShaderInfo* vs, bool fixedFunction, const std::fun
     m_dev->SetRenderState(D3DRS_ZENABLE, depthTest ? D3DZB_TRUE : D3DZB_FALSE);
     m_dev->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
     m_dev->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    {
+        // Units and trees (their feet and trunks on slopes) pulled towards the sun by what the terrain's push was cut
+        // by for buildings (kStaticSunDepthBias): their test is as it always was. Buildings and features: none.
+        const float pull = building || !CasterDepthBias() ? 0.0f
+                                                          : -(kSunDepthBias - kStaticSunDepthBias) / (2.0f * kDepthRange);
+        const float none = 0.0f;
+        DWORD pullBits, noneBits;
+        memcpy(&pullBits, &pull, 4);
+        memcpy(&noneBits, &none, 4);
+        m_dev->SetRenderState(D3DRS_DEPTHBIAS, pullBits);
+        m_dev->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS, noneBits);
+    }
     m_dev->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
     m_dev->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     m_dev->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
@@ -2144,6 +2246,7 @@ bool Shadows::EndFrame()
             return false;
         m_internalRefs += DeviceRefs(m_dev) - before;
     }
+    Resolve();  // the multisampled coverage into m_cast, which the blur reads
     SavedTarget saved;
     saved.Save(m_dev);
     m_blurState->Capture();
@@ -2199,6 +2302,7 @@ bool Shadows::EndFrame()
 
 bool Shadows::SaveBmps(const std::wstring& dir)
 {
+    Resolve();  // this frame's coverage (EndFrame comes after)
     return m_castSurf && m_litSurf && SaveSurfaceBmp(m_dev, m_castSurf, dir + L"\\shadow_coverage.bmp") &&
            SaveSurfaceBmp(m_dev, m_litSurf, dir + L"\\shadow_blurred.bmp");
 }

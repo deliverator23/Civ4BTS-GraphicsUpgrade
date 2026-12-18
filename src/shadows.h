@@ -191,12 +191,26 @@ private:
     IDirect3DDevice9* m_dev;
     IDirect3DTexture9* m_cast = nullptr;  // this frame's coverage (alpha)
     IDirect3DSurface9* m_castSurf = nullptr;
+    // [shadows] Antialias: the coverage is drawn into this multisampled target (with m_sunDepth multisampled to match)
+    // and resolved into m_cast before the blur, so edges move smoothly as the sun moves rather than a texel at a time.
+    // Null: drawn straight into m_castSurf.
+    IDirect3DSurface9* m_castMs = nullptr;
+    D3DMULTISAMPLE_TYPE m_samples = D3DMULTISAMPLE_NONE;
+    bool m_loggedSamples = false;
+    IDirect3DSurface9* CastTarget() const { return m_castMs ? m_castMs : m_castSurf; }
+    D3DMULTISAMPLE_TYPE PickSamples(D3DFORMAT depth);  // the most samples up to Antialias the card has for both
+    void Resolve();  // the multisampled coverage into m_cast
     // The terrain's depth from the sun camera, the coverage's size (null if it can't be made: casters then aren't
     // depth-tested), and whether this frame's terrain has been drawn into it.
     IDirect3DSurface9* m_sunDepth = nullptr;
     bool m_sunDepthTried = false;
     bool m_sunDepthDrawn = false;
     bool m_loggedSunDepth = false;
+    // Whether casters can be given their own depth bias (D3DPRASTERCAPS_DEPTHBIAS; -1 = not asked yet). With it the
+    // terrain is pushed back only a little and units and trees are pulled the rest of the way towards the sun, so
+    // what buildings and features have below the ground doesn't cast; without it, all casters share the larger bias.
+    int m_casterBiasCaps = -1;
+    bool CasterDepthBias();
     IDirect3DVertexShader9* m_sunDepthVs = nullptr;
     IDirect3DPixelShader9* m_sunDepthPs = nullptr;
     IDirect3DTexture9* m_lit = nullptr;   // blurred coverage, used by the next frame's terrain

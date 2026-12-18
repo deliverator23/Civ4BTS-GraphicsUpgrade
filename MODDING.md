@@ -74,6 +74,14 @@ AssetOverrides=0
 
 The log says what was done, in a line starting `asset overrides:`.
 
+If your mod has no sea, such as a desert whose open sand is water underneath, hide the coast waves altogether (the
+game's, yours and GraphicsUpgrade's alike) in your mod's `GraphicsUpgrade.ini`; the rivers keep their ripples:
+
+```ini
+[water]
+CoastWaves=0
+```
+
 ## Water
 
 **Your own water textures.** Put `water_normal.dds` (the ripples' normal map) and/or `water_env.dds` (the sky the water

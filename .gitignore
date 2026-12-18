@@ -4,3 +4,4 @@ work/
 .venv/
 .idea/
 CFC-post.txt
+__pycache__/

@@ -1335,6 +1335,13 @@ HRESULT ProxyDevice::Dispatch(Draw draw)
             return hr;
         }
     }
+    // [water] CoastWaves=0: the coast waves aren't drawn at all, with the water on or off.
+    if (m_effects && !g_config.coastWaves && vs && Waves::IsWave(*vs, pixelShader()))
+    {
+        if (m_trace.Active())
+            m_trace.Event("{\"ev\":\"coast_wave_skipped\"}");
+        return D3D_OK;
+    }
     const double gameDrawStart = Perf::Now();
     // The coast waves (with the water on): our copy of their shader, for the opacity over time their models can carry,
     // draped over the terrain so the foam runs up the beach.
