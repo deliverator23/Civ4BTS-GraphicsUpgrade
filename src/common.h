@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#define GRAPHICSUPGRADE_VERSION "1.0.5"
+#define GRAPHICSUPGRADE_VERSION "1.0.6"
 
 // What BtS lights with which light (Lighting).
 enum LightGroup
