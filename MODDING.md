@@ -157,6 +157,19 @@ GroundLitTextures=Art\Terrain\Features\Rocks\rock_base.dds
 be lit brighter than their textures, as the game lights the ground, so they follow a bright day–night cycle instead of
 staying at their texture's colour. The README describes it for players; a mod with a bright light may want to set it.
 
+**Dark ground at night.** BtS adds the terrain's light to its colours rather than multiplying them, so with a weak light
+(slopes turned from the sun or moon, a red sunset over ground with little blue in it) dark textures go to black in
+wide, even patches whatever the light's colour. `[lighting] TerrainLeastLight` (0 to 255, 0 = off) sets the least light
+visible ground gets as a share of its own colours (texture x detail, as BtS lights its multiplied ground): the darkest
+ground is lifted softly towards its colours x this / 255, so its pattern still shows and only its darkest specks stay
+near black. Ground lit brighter than twice that is left exactly as it is. Ground under the fog of war is lifted in
+proportion to how much the fog lets through, so unexplored ground stays black. It works only while the lighting is on.
+
+```ini
+[lighting]
+TerrainLeastLight=32
+```
+
 **Models under the culture borders.** BtS tints the ground inside a civilization's borders, then draws the models on
 top, so a model that is part of the landscape stands out of the tint. `[textures] ModelsUnderBorders` lists textures
 whose models take the tint instead, the same as the ground around them, as if they were under it. Nothing moves, and

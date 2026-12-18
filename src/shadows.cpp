@@ -1554,8 +1554,10 @@ HRESULT Shadows::DrawShadowed(IDirect3DVertexShader9* vs, IDirect3DPixelShader9*
     m_dev->SetPixelShader(ps);
     m_dev->SetVertexShaderConstantF(20, m_prevShadowTex, 4);
     // Shadows off (terrain drawn here only for the lighting): darkness 0, so the shadow texture doesn't matter.
+    // w: the terrain's [lighting] TerrainLeastLight, while our lighting is on.
     const bool shadowed = enabled && m_havePrev;
-    const float shadow[4] = {shadowed ? g_config.shadowDarkness * darknessScale : 0.0f, 0, shadowed ? 1.0f : 0.0f, 0};
+    const float shadow[4] = {shadowed ? g_config.shadowDarkness * darknessScale : 0.0f, 0, shadowed ? 1.0f : 0.0f,
+                             terrain && terrainLight ? g_config.terrainLeastLight : 0.0f};
     m_dev->SetPixelShaderConstantF(10, shadow, 1);
     if (terrain)
     {

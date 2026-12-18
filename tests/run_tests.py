@@ -1513,6 +1513,24 @@ def main():
     check(pb.get('lit') == shadow['off'].get('lit'),
           f'sun where BtS baked it: terrain exactly as baked ({pb.get("lit")} = {shadow["off"].get("lit")})')
 
+    # [lighting] TerrainLeastLight: with no light at all the sum (texture 0x66 + detail 0x80 + light 0 - 1) is below 0,
+    # so the ground is black; with the least light 64 it's its own colours x 2 x 64/255 x the fog of war (0xE6): the
+    # texture x detail x 2, lit at 64/255. Ground lit well above that (as baked) is left as it is.
+    dark = '[lighting groups]\nTerrainSun=0,0,0\nTerrainAmbient=0,0,0\n[lighting]\nEnabled=1\nMatchShadowDirection=0\n'
+    ll_off, _ = shadow_run('least_light_off', 0, 'slope', dark)
+    ll_on, lllog = shadow_run('least_light_on', 0, 'slope', dark + 'TerrainLeastLight=64\n')
+    ll_lit, _ = shadow_run('least_light_lit', 0, 'slope', baked + 'MatchShadowDirection=0\nTerrainLeastLight=64\n')
+    expect_ll = round(255 * 2 * (64 / 255) * (0xE6 / 255) * (0x66 / 255) * (0x80 / 255))
+    check(ll_off.get('lit') == 0 and abs(ll_on.get('lit', -9) - expect_ll) <= 1 and
+          'TerrainLeastLight: visible terrain lit at least 64/255 of its colours' in lllog and
+          ll_lit.get('lit') == pb.get('lit') and ll_on.get('restored') == 1 and ll_on['released'],
+          f"TerrainLeastLight 64: unlit ground at its colours x 2 x 64/255 (blue {ll_on.get('lit')}, expected "
+          f"{expect_ll}; {ll_off.get('lit')} without), well-lit ground unchanged ({ll_lit.get('lit')} = {pb.get('lit')})")
+    light_bad, _ = shadow_run('least_light_bad', 0, 'slope', dark + 'TerrainLeastLight=300\n')
+    expect_cap = round(255 * 2 * (0xE6 / 255) * (0x66 / 255) * (0x80 / 255))
+    check(abs(light_bad.get('lit', -9) - expect_cap) <= 1,
+          f"TerrainLeastLight=300 capped at 255 (blue {light_bad.get('lit')}, expected {expect_cap})")
+
     # [lighting] TerrainShading, with the sun where BtS baked it. normals: the slope shaded from its normal map texel
     # and the sun alone (amount = N.L), the lightmap (204, an amount of about 1.3) left out. mesh, through the Shader
     # Model 3 shader: on the plain slope the triangles agree with the normals (no edge), so the same; half way up the

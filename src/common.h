@@ -281,6 +281,13 @@ struct Config
     // ground (BtS bakes the terrain's light at half strength and doubles it). When sun and ambient add up past 1,
     // whatever faces up stays at its texture's colour whatever the light, unless this is above 1 (Lighting::Headroom).
     float buildingLightRange = 1.0f;
+    // [lighting] TerrainLeastLight: the least light visible ground gets, as a multiplier of its own colours (texture x
+    // detail, as BtS's multiplied stamps are lit; the INI's 0..255 / 255; 0 = off). The terrain's light is added to
+    // its colours, so where it's weakest (slopes turned from the sun or moon, a red sunset on a texture with little
+    // blue) a dark texture goes to black whatever the light's colours, in wide even patches. A soft toe in
+    // terrain_shadow.hlsl lifts only what's darker than twice that, so the texture's pattern still shows there and only
+    // its darkest specks stay near black; while our lighting is on.
+    float terrainLeastLight = 0.0f;
     // [lighting] EmissiveFollowsLight: a lit fixed-function model's emissive colour (some of BtS's resources, such as
     // wheat and silk, have a full one, so they show their texture's colour whatever the light) is scaled by the
     // terrain's change of light, as the roads are (Lighting::DecalLight), so it darkens at night with the ground.

@@ -44,7 +44,8 @@ sampler2D TerrainFOWar : register(s1);
 sampler2D TerrainLightmap : register(s2);
 sampler2D TerrainDetail : register(s3);
 sampler2D ShadowMap : register(s4);  // .r = light factor from objects' shadows (1 = lit), shadow_blur.hlsl
-float4 f4Shadow : register(c10);     // x = darkness for hill shadows, z = 1: objects' shadows on (s4 bound)
+float4 f4Shadow : register(c10);     // x = darkness for hill shadows, z = 1: objects' shadows on (s4 bound),
+                                     // w = [lighting] TerrainLeastLight (0 = off)
 float4 f4BakedAmbient : register(c11);
 float4 f4BakedSunInv : register(c12);  // 1 / baked sun colour
 float4 f4Ambient : register(c13);
@@ -245,6 +246,23 @@ VSOut VSMain(float3 pos : POSITION, float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOOR
     return o;
 }
 
+// [lighting] TerrainLeastLight: the ground is never darker than f, its own colours (texture x detail x 2, as the
+// multiplied stamps are lit) x the least light (x the fog of war, so none on unexplored ground). The terrain's light
+// is added to its colours, so where it's weakest a dark texture goes to black whatever the light's colours, in wide
+// even patches; this way the texture's pattern still shows there, only its darkest specks near black. A soft toe,
+// not a cut-off: 0 becomes f, f becomes 1.25 f, and from 2 f up nothing changes, the slope rising smoothly from 0 to
+// 1 between. Applied last, so it holds in shadow too. Shader Model 2 has no room for the toe (ps_2_0's 64
+// instructions): there it's a plain minimum.
+float3 Floor(float3 x, float3 f)
+{
+#ifdef SM3
+    float3 under = max(0, 2 * f - x);
+    return x + under * under / max(4 * f, 1e-5);
+#else
+    return max(x, f);
+#endif
+}
+
 float4 PSMain(float2 base : TEXCOORD0, float2 fow : TEXCOORD1, float2 lightmap : TEXCOORD2, float2 detail : TEXCOORD3,
               float4 shadow : TEXCOORD4, float3 world : TEXCOORD5
 #ifdef SM3
@@ -360,7 +378,8 @@ float4 PSMain(float2 base : TEXCOORD0, float2 fow : TEXCOORD1, float2 lightmap :
     colour = lerp(colour, b.rgb * lm * 2, painted * f4StampLayer.z);
 #endif
     // BtS's output is clamped to 1 before blending; clamp first so bright ground darkens by the same fraction.
-    float3 lit = saturate(tex2D(TerrainFOWar, fow).rgb * colour);
+    float3 fog = tex2D(TerrainFOWar, fow).rgb;
+    float3 lit = saturate(fog * colour);
     // Objects' shadows and hills' shadows: the darker of the two (no double darkening where they overlap).
 #ifdef SM3
     // Each shadow read only while it can darken anything (objects' shadows on; hill shadows on and darkening).
@@ -383,5 +402,5 @@ float4 PSMain(float2 base : TEXCOORD0, float2 fow : TEXCOORD1, float2 lightmap :
     if (f4Debug.w > 0)
         return float4(f4Debug.rgb, b.a);
 #endif
-    return float4(lit * min(objects, hills), b.a);
+    return float4(Floor(lit * min(objects, hills), (2 * f4Shadow.w) * fog * b.rgb * d), b.a);
 }

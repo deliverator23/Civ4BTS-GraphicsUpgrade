@@ -143,6 +143,7 @@ The ones you're most likely to want:
 | `[textures] BlendTileClamp` | No thin lines along square edges where terrains blend (1), or blends read as BtS reads them (0) |
 | `[textures] AreaBorderTextures` | The settler's city-site guide laid over the hills and valleys (BtS's guide texture), or BtS's flat guide (empty, the default) |
 | `[lighting] BuildingLightRange` | How much brighter than their textures buildings, improvements and resources can be lit: 1 (BtS's look) to 2 |
+| `[lighting] TerrainLeastLight` | The least light the visible ground gets, out of 255, so dark ground doesn't go black in wide patches at night (0, the default, = off) |
 | `[lighting] EmissiveFollowsLight` | Glowing resources (wheat, silk) darken at night with the land (1, the default), or stay fully lit as in BtS (0) |
 
 **Settings files from 1.0.** Two things have moved, and a `GraphicsUpgrade.ini` (yours or a mod's) that still has them
@@ -185,6 +186,12 @@ Units are not changed.
 colour as well as taking the light, so at night they would stay fully lit while the land around them darkens. With
 `[lighting] EmissiveFollowsLight=1` (the default) their glow follows the light as the ground does; 0 keeps BtS's look.
 Effects that only glow, and take no light at all, are left alone.
+
+**Dark ground at night.** BtS adds the light to the ground's colours rather than multiplying them, so where the light
+is weakest (slopes turned away from the sun or moon, or a red sunset over rock with little blue in it) dark ground goes
+black in wide, even patches. `[lighting] TerrainLeastLight` (0 to 255) sets the least light the visible ground gets:
+its darkest parts are lifted softly towards their own colours, so the texture still shows, and brighter ground is left
+as it is. Try 32. The default of 0 keeps BtS's look. Unexplored ground stays black.
 
 **Floodplains, roads, river foam and ships.** BtS draws these at their texture's colour whatever the light, so at
 night they would glow. GraphicsUpgrade gives them the ground's change of light, so they darken with the land around

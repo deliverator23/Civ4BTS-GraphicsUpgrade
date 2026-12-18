@@ -35,6 +35,9 @@ Lighting::Lighting(IDirect3DDevice9* device) : m_dev(device)
     if (g_config.buildingLightRange > 1.001f)
         Log::Write("settings: [lighting] BuildingLightRange: buildings, improvements and resources lit up to %.2f "
                    "times their textures' colours", g_config.buildingLightRange);
+    if (g_config.terrainLeastLight > 0)
+        Log::Write("settings: [lighting] TerrainLeastLight: visible terrain lit at least %.0f/255 of its colours",
+                   g_config.terrainLeastLight * 255);
 }
 
 void Lighting::Set(bool vs, int reg, const float* rgb)

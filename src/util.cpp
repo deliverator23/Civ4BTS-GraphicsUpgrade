@@ -842,6 +842,15 @@ void LoadConfig()
                  g_config.buildingLightRange);
         g_settingsWarnings.push_back(msg);
     }
+    const int leastLight = IniInt(ini, L"lighting", L"TerrainLeastLight", 0);
+    g_config.terrainLeastLight = (std::min)(255, (std::max)(0, leastLight)) / 255.0f;
+    if (leastLight < 0 || leastLight > 255)
+    {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "settings: [lighting] TerrainLeastLight=%d isn't 0..255; using %.0f", leastLight,
+                 g_config.terrainLeastLight * 255);
+        g_settingsWarnings.push_back(msg);
+    }
     g_config.emissiveFollowsLight = IniInt(ini, L"lighting", L"EmissiveFollowsLight", 1) != 0;
     if (g_config.lightCycleOn && ((g_config.lightCycle.empty() && g_config.lightCycleAmbient.empty() &&
                                    g_config.lightCycleDirection.empty() && g_config.lightCycleAngles.empty() &&
